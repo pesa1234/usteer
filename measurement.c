@@ -89,7 +89,8 @@ usteer_measurement_report_get(struct sta *sta, struct usteer_node *node, bool cr
 
 struct usteer_measurement_report *
 usteer_measurement_report_add(struct sta *sta, struct usteer_node *node,
-			      uint8_t rcpi, uint8_t rsni, uint64_t timestamp)
+			      uint8_t rcpi, uint8_t rsni, uint64_t timestamp,
+			      bool beacon)
 {
 	struct usteer_measurement_report *mr = usteer_measurement_report_get(sta, node, true);
 
@@ -99,6 +100,7 @@ usteer_measurement_report_add(struct sta *sta, struct usteer_node *node,
 	mr->timestamp = timestamp;
 	mr->rsni = rsni;
 	mr->rcpi = rcpi;
+	mr->beacon = beacon;
 
 	/* Reset timeout */
 	usteer_timeout_set(&tq, &mr->timeout, config.measurement_report_timeout);

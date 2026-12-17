@@ -254,7 +254,7 @@ usteer_local_node_handle_beacon_report(struct usteer_local_node *ln, struct blob
 	usteer_measurement_report_add(sta, node,
 				      (uint8_t)blobmsg_get_u16(tb[BR_RCPI]),
 				      (uint8_t)blobmsg_get_u16(tb[BR_RSNI]),
-				      current_time);
+				      current_time, true);
 	return 0;
 }
 
@@ -291,7 +291,7 @@ usteer_local_node_handle_link_measurement_report(struct usteer_local_node *ln, s
 	usteer_measurement_report_add(sta, &ln->node,
 				      (uint8_t)blobmsg_get_u16(tb[LMR_RCPI]),
 				      (uint8_t)blobmsg_get_u16(tb[LMR_RSNI]),
-				      current_time);
+				      current_time, false);
 	return 0;
 }
 

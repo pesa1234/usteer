@@ -473,6 +473,8 @@ usteer_ubus_get_connected_clients(struct ubus_context *ctx, struct ubus_object *
 				blobmsg_add_u32(&b, "rsni", mr->rsni);
 				blobmsg_add_u32(&b, "rssi", usteer_measurement_get_rssi(mr));
 				blobmsg_add_u64(&b, "age", current_time - mr->timestamp);
+				blobmsg_add_string(&b, "source", mr->beacon ?
+						   "beacon-report" : "link-measurement");
 				blobmsg_close_table(&b, t);
 			}
 			blobmsg_close_array(&b, a);

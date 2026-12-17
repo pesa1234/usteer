@@ -322,6 +322,9 @@ struct usteer_measurement_report {
 
 	uint8_t rcpi;
 	uint8_t rsni;
+
+	/* From a Beacon report, not a Link Measurement Report */
+	bool beacon;
 };
 
 extern struct ubus_context *ubus_ctx;
@@ -425,7 +428,7 @@ void usteer_measurement_report_sta_cleanup(struct sta *sta);
 void usteer_measurement_report_del(struct usteer_measurement_report *mr);
 
 struct usteer_measurement_report *
-usteer_measurement_report_add(struct sta *sta, struct usteer_node *node, uint8_t rcpi, uint8_t rsni, uint64_t timestamp);
+usteer_measurement_report_add(struct sta *sta, struct usteer_node *node, uint8_t rcpi, uint8_t rsni, uint64_t timestamp, bool beacon);
 
 
 int usteer_ubus_trigger_link_measurement(struct sta_info *si);
