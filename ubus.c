@@ -192,7 +192,8 @@ struct cfg_item {
 	_cfg(ARRAY_CB, interfaces), \
 	_cfg(STRING_CB, node_up_script), \
 	_cfg(ARRAY_CB, event_log_types), \
-	_cfg(ARRAY_CB, ssid_list)
+	_cfg(ARRAY_CB, ssid_list), \
+	_cfg(ARRAY_CB, host_list)
 
 enum cfg_items {
 #define _cfg(_type, _name) CFG_##_name

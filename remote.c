@@ -351,6 +351,66 @@ interface_recv_msg(struct interface *iface, char *addr_str, void *buf, int len)
 		interface_add_node(host, cur);
 }
 
+void config_set_host_list(struct blob_attr *data)
+{
+	struct blob_attr *cur;
+	struct in6_addr addr;
+	const char *str;
+	int rem;
+
+	free(config.host_list);
+	config.host_list = NULL;
+
+	if (!data || !blobmsg_len(data))
+		return;
+
+	config.host_list = blob_memdup(data);
+
+	blobmsg_for_each_attr(cur, config.host_list, rem) {
+		str = blobmsg_type(cur) == BLOBMSG_TYPE_STRING ?
+		      blobmsg_get_string(cur) : NULL;
+		if (!str || (inet_pton(AF_INET, str, &addr) != 1 &&
+			     inet_pton(AF_INET6, str, &addr) != 1))
+			MSG(INFO, "host_list: ignoring %s, not an IP address\n",
+			    str ? str : "an entry that is no string");
+	}
+}
+
+void config_get_host_list(struct blob_buf *buf)
+{
+	if (config.host_list)
+		blobmsg_add_blob(buf, config.host_list);
+}
+
+/* The remote protocol carries no authentication: with a host_list, accept
+ * messages only from the addresses on it. An entry that is not an address
+ * of this family matches nothing. */
+static bool
+interface_host_allowed(int af, const void *addr)
+{
+	struct in6_addr entry;
+	struct blob_attr *cur;
+	size_t len;
+	int rem;
+
+	if (!config.host_list)
+		return true;
+
+	len = af == AF_INET ? sizeof(struct in_addr) : sizeof(struct in6_addr);
+	blobmsg_for_each_attr(cur, config.host_list, rem) {
+		if (blobmsg_type(cur) != BLOBMSG_TYPE_STRING)
+			continue;
+
+		if (inet_pton(af, blobmsg_get_string(cur), &entry) != 1)
+			continue;
+
+		if (!memcmp(&entry, addr, len))
+			return true;
+	}
+
+	return false;
+}
+
 static struct interface *
 interface_find_by_ifindex(int index)
 {
@@ -423,6 +483,10 @@ interface_recv_v4(struct uloop_fd *u, unsigned int events)
 		}
 
 		inet_ntop(AF_INET, &sin.sin_addr, addr_str, sizeof(addr_str));
+		if (!interface_host_allowed(AF_INET, &sin.sin_addr)) {
+			MSG(DEBUG, "Received packet from %s, not in host_list\n", addr_str);
+			continue;
+		}
 
 		interface_recv_msg(iface, addr_str, buf, len);
 	} while (1);
@@ -488,6 +552,11 @@ static void interface_recv_v6(struct uloop_fd *u, unsigned int events){
 		inet_ntop(AF_INET6, &sin.sin6_addr, addr_str, sizeof(addr_str));
 		if (sin.sin6_addr.s6_addr[0] == 0) {
 			/* IPv4 mapped address. Ignore. */
+			continue;
+		}
+
+		if (!interface_host_allowed(AF_INET6, &sin.sin6_addr)) {
+			MSG(DEBUG, "Received packet from %s, not in host_list\n", addr_str);
 			continue;
 		}
 

@@ -225,6 +225,7 @@ struct usteer_config {
 	uint32_t event_log_mask;
 
 	struct blob_attr *ssid_list;
+	struct blob_attr *host_list;
 };
 
 struct usteer_bss_tm_query {
@@ -421,6 +422,8 @@ void config_get_node_up_script(struct blob_buf *buf);
 
 void config_set_ssid_list(struct blob_attr *data);
 void config_get_ssid_list(struct blob_buf *buf);
+void config_set_host_list(struct blob_attr *data);
+void config_get_host_list(struct blob_buf *buf);
 
 void config_set_aggressiveness_mac_list(struct blob_attr *data);
 void config_get_aggressiveness_mac_list(struct blob_buf *buf);

@@ -183,3 +183,8 @@ config usteer
 
 	# List of SSIDs to enable steering on
 	#list ssid_list ''
+
+	# List of the IP addresses of the other usteer hosts. When set, messages
+	# from any other address are dropped: the remote protocol carries no
+	# authentication.
+	#list host_list ''
