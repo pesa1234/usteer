@@ -291,7 +291,6 @@ struct sta_info {
 
 	uint32_t below_min_snr;
 
-	uint8_t scan_band : 1;
 	uint8_t connected : 2;
 };
 

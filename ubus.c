@@ -761,24 +761,129 @@ int usteer_ubus_trigger_link_measurement(struct sta_info *si)
 	return ubus_invoke(ubus_ctx, ln->obj_id, "link_measurement_req", b.head, NULL, 0, 100);
 }
 
+#define USTEER_SCAN_MAX_CHANNELS	32
+
+struct usteer_scan_channel {
+	uint8_t op_class;
+	uint8_t channel;
+};
+
+/* Global operating class and channel number of a 20 MHz channel
+ * (802.11-2024 Annex E, Table E-4). The classes of wider channels name
+ * every 20 MHz channel of the block, which a station would all measure. */
+static bool
+usteer_freq_to_op_class(int freq, uint8_t *op_class, uint8_t *channel)
+{
+	if (freq >= 2412 && freq <= 2472) {
+		*op_class = 81;
+		*channel = (freq - 2407) / 5;
+	} else if (freq == 2484) {
+		*op_class = 82;
+		*channel = 14;
+	} else if (freq >= 5180 && freq <= 5240) {
+		*op_class = 115;
+		*channel = (freq - 5000) / 5;
+	} else if (freq >= 5260 && freq <= 5320) {
+		*op_class = 118;
+		*channel = (freq - 5000) / 5;
+	} else if (freq >= 5500 && freq <= 5720) {
+		*op_class = 121;
+		*channel = (freq - 5000) / 5;
+	} else if (freq >= 5745 && freq <= 5885) {
+		*op_class = 125;
+		*channel = (freq - 5000) / 5;
+	} else if (freq >= 5955 && freq <= 7115) {
+		*op_class = 131;
+		*channel = (freq - 5950) / 5;
+	} else {
+		return false;
+	}
+
+	return true;
+}
+
+static int
+usteer_scan_channel_add(struct usteer_scan_channel *list, int n,
+			struct usteer_node *node, const char *ssid)
+{
+	uint8_t op_class, channel;
+	int i;
+
+	if (node->disabled || strcmp(node->ssid, ssid) != 0)
+		return n;
+
+	if (!usteer_freq_to_op_class(node->freq, &op_class, &channel))
+		return n;
+
+	for (i = 0; i < n; i++)
+		if (list[i].op_class == op_class && list[i].channel == channel)
+			return n;
+
+	if (n == USTEER_SCAN_MAX_CHANNELS)
+		return n;
+
+	list[n].op_class = op_class;
+	list[n].channel = channel;
+
+	return n + 1;
+}
+
 int usteer_ubus_trigger_client_scan(struct sta_info *si)
 {
 	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
+	struct usteer_scan_channel list[USTEER_SCAN_MAX_CHANNELS];
+	struct usteer_remote_node *rn;
+	struct usteer_node *node;
+	void *reports, *report, *channels;
+	int i, j, n;
 
 	if (!usteer_sta_supports_beacon_measurement_mode(si, BEACON_MEASUREMENT_ACTIVE)) {
 		MSG(DEBUG, "STA does not support beacon measurement sta=" MAC_ADDR_FMT "\n", MAC_ADDR_DATA(si->sta->addr));
 		return 0;
 	}
 
-	si->scan_band = !si->scan_band;
+	/* The channels the nodes of this SSID use, the current one first:
+	 * its class goes in the request, so the station knows it. */
+	n = usteer_scan_channel_add(list, 0, si->node, si->node->ssid);
+	if (!n)
+		return 0;
+
+	for_each_local_node(node)
+		n = usteer_scan_channel_add(list, n, node, si->node->ssid);
+
+	for_each_remote_node(rn)
+		n = usteer_scan_channel_add(list, n, &rn->node, si->node->ssid);
 
 	blob_buf_init(&b, 0);
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
 	blobmsg_add_string(&b, "ssid", si->node->ssid);
 	blobmsg_add_u32(&b, "mode", BEACON_MEASUREMENT_ACTIVE);
 	blobmsg_add_u32(&b, "duration", config.roam_scan_interval / 100);
-	blobmsg_add_u32(&b, "channel", 0);
-	blobmsg_add_u32(&b, "op_class", si->scan_band ? 1 : 12);
+
+	/* Channel 255 asks for the channels of the AP Channel Reports,
+	 * one per operating class (802.11-2024 9.4.2.19.7). */
+	blobmsg_add_u32(&b, "op_class", list[0].op_class);
+	blobmsg_add_u32(&b, "channel", 255);
+
+	reports = blobmsg_open_array(&b, "channel_reports");
+	for (i = 0; i < n; i++) {
+		for (j = 0; j < i; j++)
+			if (list[j].op_class == list[i].op_class)
+				break;
+		if (j < i)
+			continue;
+
+		report = blobmsg_open_table(&b, "");
+		blobmsg_add_u32(&b, "op_class", list[i].op_class);
+		channels = blobmsg_open_array(&b, "channels");
+		for (j = i; j < n; j++)
+			if (list[j].op_class == list[i].op_class)
+				blobmsg_add_u32(&b, "", list[j].channel);
+		blobmsg_close_array(&b, channels);
+		blobmsg_close_table(&b, report);
+	}
+	blobmsg_close_array(&b, reports);
+
 	return ubus_invoke(ubus_ctx, ln->obj_id, "rrm_beacon_req", b.head, NULL, 0, 100);
 }
 
