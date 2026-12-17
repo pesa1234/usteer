@@ -280,6 +280,11 @@ usteer_ubus_set_config(struct ubus_context *ctx, struct ubus_object *obj,
 			break;
 		case CFG_ARRAY_CB:
 		case CFG_STRING_CB:
+			/* set_config starts from the defaults, update_config
+			 * from the current configuration */
+			if (!tb[i] && strcmp(method, "set_config") != 0)
+				continue;
+
 			config_data[i].ptr.CB.set(tb[i]);
 			break;
 		}
