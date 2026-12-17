@@ -102,6 +102,23 @@ usteer_handle_remove(struct ubus_context *ctx, struct ubus_subscriber *s,
 	usteer_free_node(ctx, ln);
 }
 
+/* hostapd sends the integers of its BSS transition notifications as u32
+ * since OpenWrt commit 5aea8e8916 ("hostapd: fix type mismatch in BSS
+ * transition responses"), and as u8 before it. */
+static bool
+usteer_blobmsg_is_int(struct blob_attr *attr)
+{
+	switch (blobmsg_type(attr)) {
+	case BLOBMSG_TYPE_INT8:
+	case BLOBMSG_TYPE_INT16:
+	case BLOBMSG_TYPE_INT32:
+	case BLOBMSG_TYPE_INT64:
+		return true;
+	default:
+		return false;
+	}
+}
+
 static int
 usteer_handle_bss_tm_query(struct usteer_local_node *ln, struct blob_attr *msg)
 {
@@ -113,7 +130,7 @@ usteer_handle_bss_tm_query(struct usteer_local_node *ln, struct blob_attr *msg)
 	};
 	struct blobmsg_policy policy[__BSS_TM_QUERY_MAX] = {
 		[BSS_TM_QUERY_ADDRESS] = { .name = "address", .type = BLOBMSG_TYPE_STRING },
-		[BSS_TM_QUERY_DIALOG_TOKEN] = { .name = "dialog-token", .type = BLOBMSG_TYPE_INT8 },
+		[BSS_TM_QUERY_DIALOG_TOKEN] = { .name = "dialog-token", .type = BLOBMSG_TYPE_UNSPEC },
 		[BSS_TM_QUERY_CANDIDATE_LIST] = { .name = "candidate-list", .type = BLOBMSG_TYPE_STRING },
 	};
 	struct blob_attr *tb[__BSS_TM_QUERY_MAX];
@@ -122,14 +139,15 @@ usteer_handle_bss_tm_query(struct usteer_local_node *ln, struct blob_attr *msg)
 
 	blobmsg_parse(policy, __BSS_TM_QUERY_MAX, tb, blob_data(msg), blob_len(msg));
 
-	if (!tb[BSS_TM_QUERY_ADDRESS] || !tb[BSS_TM_QUERY_DIALOG_TOKEN])
+	if (!tb[BSS_TM_QUERY_ADDRESS] || !tb[BSS_TM_QUERY_DIALOG_TOKEN] ||
+	    !usteer_blobmsg_is_int(tb[BSS_TM_QUERY_DIALOG_TOKEN]))
 		return 0;
 
 	query = calloc(1, sizeof(*query));
 	if (!query)
 		return 0;
 
-	query->dialog_token = blobmsg_get_u8(tb[BSS_TM_QUERY_DIALOG_TOKEN]);
+	query->dialog_token = blobmsg_cast_u64(tb[BSS_TM_QUERY_DIALOG_TOKEN]);
 
 	sta_addr = (uint8_t *) ether_aton(blobmsg_get_string(tb[BSS_TM_QUERY_ADDRESS]));
 	if (!sta_addr) {
@@ -155,7 +173,7 @@ usteer_handle_bss_tm_response(struct usteer_local_node *ln, struct blob_attr *ms
 	};
 	struct blobmsg_policy policy[__BSS_TM_RESPONSE_MAX] = {
 		[BSS_TM_RESPONSE_ADDRESS] = { .name = "address", .type = BLOBMSG_TYPE_STRING },
-		[BSS_TM_RESPONSE_STATUS_CODE] = { .name = "status-code", .type = BLOBMSG_TYPE_INT8 },
+		[BSS_TM_RESPONSE_STATUS_CODE] = { .name = "status-code", .type = BLOBMSG_TYPE_UNSPEC },
 	};
 	struct blob_attr *tb[__BSS_TM_RESPONSE_MAX];
 	struct sta_info *si;
@@ -164,7 +182,8 @@ usteer_handle_bss_tm_response(struct usteer_local_node *ln, struct blob_attr *ms
 
 	blobmsg_parse(policy, __BSS_TM_RESPONSE_MAX, tb, blob_data(msg), blob_len(msg));
 
-	if (!tb[BSS_TM_RESPONSE_ADDRESS] || !tb[BSS_TM_RESPONSE_STATUS_CODE])
+	if (!tb[BSS_TM_RESPONSE_ADDRESS] || !tb[BSS_TM_RESPONSE_STATUS_CODE] ||
+	    !usteer_blobmsg_is_int(tb[BSS_TM_RESPONSE_STATUS_CODE]))
 		return 0;
 
 	sta_addr = (uint8_t *) ether_aton(blobmsg_get_string(tb[BSS_TM_RESPONSE_ADDRESS]));
@@ -179,7 +198,7 @@ usteer_handle_bss_tm_response(struct usteer_local_node *ln, struct blob_attr *ms
 	if (!si)
 		return 0;
 
-	si->bss_transition_response.status_code = blobmsg_get_u8(tb[BSS_TM_RESPONSE_STATUS_CODE]);
+	si->bss_transition_response.status_code = blobmsg_cast_u64(tb[BSS_TM_RESPONSE_STATUS_CODE]);
 	si->bss_transition_response.timestamp = current_time;
 
 	if (si->bss_transition_response.status_code && si->kick_time && si->sta->aggressiveness) {
