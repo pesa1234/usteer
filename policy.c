@@ -17,6 +17,8 @@
  *   Copyright (C) 2020 John Crispin <john@phrozen.org> 
  */
 
+#include <stdlib.h>
+
 #include "usteer.h"
 #include "node.h"
 #include "event.h"
@@ -302,26 +304,159 @@ usteer_roam_sm_start_scan(struct sta_info *si, struct uevent *ev)
 	usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
 }
 
-static struct sta_info *
+/* Whether a Beacon report of the station is newer than since. RCPI 255
+ * means the station did not measure the node (802.11-2024 9.4.2.37). */
+static bool
+usteer_roam_measurement_valid(struct usteer_measurement_report *mr,
+			      uint64_t since)
+{
+	return mr->beacon && mr->timestamp >= since && mr->rcpi != 255;
+}
+
+static struct usteer_measurement_report *
+usteer_roam_measurement(struct sta_info *si, struct usteer_node *node,
+			uint64_t since)
+{
+	struct usteer_measurement_report *mr;
+
+	list_for_each_entry(mr, &si->sta->measurements, sta_list) {
+		if (mr->node != node)
+			continue;
+
+		if (!usteer_roam_measurement_valid(mr, since))
+			return NULL;
+
+		return mr;
+	}
+
+	return NULL;
+}
+
+/* RCPI is 2 * (dBm + 110) (802.11-2024 9.4.2.37), but stations send
+ * 255 + dBm in Beacon reports as well, with an RSNI of 0, as Apple ones do,
+ * but also with one of 255: the RSNI does not tell them apart. The two
+ * readings of an RCPI lie at least 18 dB apart. Read a station's Beacon
+ * report the way that puts its measurement of its own node nearer the signal
+ * that node hears from it. */
+static bool
+usteer_roam_rcpi_offset(struct sta_info *si, struct usteer_measurement_report *cur)
+{
+	int std = cur->rcpi / 2 - 110;
+	int offset = cur->rcpi - 255;
+
+	return abs(offset - si->signal) < abs(std - si->signal);
+}
+
+static int
+usteer_roam_rcpi_signal(struct usteer_measurement_report *mr, bool offset)
+{
+	if (offset)
+		return mr->rcpi - 255;
+
+	return mr->rcpi / 2 - 110;
+}
+
+/* A node is heard from the station only where the station transmits: on a
+ * channel it scans passively, such as a DFS channel, the node never hears it.
+ * What the station measures of the Beacons covers every channel it was asked
+ * for, its current one included, so compare those measurements with each
+ * other and not with the signal a node hears from the station. *reported
+ * tells whether the station measured another node of the SSID since then. */
+static struct usteer_node *
+find_better_measured_node(struct sta_info *si_ref, struct uevent *ev,
+			  struct usteer_measurement_report *cur, uint64_t since,
+			  bool *reported)
+{
+	bool offset = usteer_roam_rcpi_offset(si_ref, cur);
+	int cur_signal = usteer_roam_rcpi_signal(cur, offset);
+	struct usteer_measurement_report *mr;
+	struct usteer_node *node, *candidate = NULL;
+	int signal, best = 0;
+
+	*reported = false;
+
+	list_for_each_entry(mr, &si_ref->sta->measurements, sta_list) {
+		node = mr->node;
+		if (node == si_ref->node)
+			continue;
+
+		if (!usteer_roam_measurement_valid(mr, since))
+			continue;
+
+		if (strcmp(node->ssid, si_ref->node->ssid) != 0)
+			continue;
+
+		*reported = true;
+
+		if (!usteer_policy_node_below_max_assoc(node))
+			continue;
+
+		signal = usteer_roam_rcpi_signal(mr, offset);
+		if (!over_min_signal(node, signal))
+			continue;
+
+		if (!better_signal_strength(cur_signal, signal))
+			continue;
+
+		if (candidate && signal <= best)
+			continue;
+
+		candidate = node;
+		best = signal;
+	}
+
+	if (!candidate)
+		return NULL;
+
+	MSG(VERBOSE, "station " MAC_ADDR_FMT " measures %s at %d dBm, %s at %d dBm\n",
+	    MAC_ADDR_DATA(si_ref->sta->addr), usteer_node_name(candidate), best,
+	    usteer_node_name(si_ref->node), cur_signal);
+
+	if (ev) {
+		ev->node_other = candidate;
+		ev->select_reasons = (1 << UEV_SELECT_REASON_SIGNAL);
+		ev->threshold.cur = cur_signal;
+		ev->threshold.ref = best;
+	}
+
+	return candidate;
+}
+
+static struct usteer_node *
 usteer_roam_sm_found_better_node(struct sta_info *si, struct uevent *ev, enum roam_trigger_state next_state)
 {
 	uint64_t max_age = 2 * config.roam_scan_interval;
+	struct usteer_measurement_report *mr;
 	struct sta_info *candidate;
+	struct usteer_node *node = NULL;
+	bool reported = false;
 
 	if (max_age > current_time - si->roam_scan_start)
 		max_age = current_time - si->roam_scan_start;
 
-	candidate = find_better_candidate(si, ev, (1 << UEV_SELECT_REASON_SIGNAL), max_age);
-	if (candidate)
+	/* Where the station's Beacon report names its node and another one,
+	 * the report decides. */
+	mr = usteer_roam_measurement(si, si->node, current_time - max_age);
+	if (mr)
+		node = find_better_measured_node(si, ev, mr, current_time - max_age,
+						 &reported);
+
+	if (!reported) {
+		candidate = find_better_candidate(si, ev, (1 << UEV_SELECT_REASON_SIGNAL), max_age);
+		if (candidate)
+			node = candidate->node;
+	}
+
+	if (node)
 		usteer_roam_set_state(si, next_state, ev);
 
-	return candidate;
+	return node;
 }
 
 static bool
 usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
 {
-	struct sta_info *candidate;
+	struct usteer_node *candidate;
 	uint32_t disassoc_timer;
 	uint32_t validity_period;
 	struct uevent ev = {
@@ -378,7 +513,7 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
 			break;
 		}
 
-		if (!candidate->node->rrm_nr)
+		if (!candidate->rrm_nr)
 			MSG(VERBOSE, "Candidates node rrm nr not returned from hostapd. Neighbor list empty!");
 
 		if (!si->roam_transition_start)
@@ -392,14 +527,14 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
 				disassoc_timer = (si->kick_time - current_time) / usteer_local_node_get_beacon_interval(ln);
 			else
 				disassoc_timer = 0;
-			usteer_ubus_bss_transition_request(si, 1, true, disassoc_timer, true, validity_period, candidate->node);
+			usteer_ubus_bss_transition_request(si, 1, true, disassoc_timer, true, validity_period, candidate);
 			/* Countdown end */
 			if (disassoc_timer < validity_period) {
 				si->roam_transition_start = 0;
 				usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, &ev);
 			}
 		} else {
-			usteer_ubus_bss_transition_request(si, 1, false, 0, true, validity_period, candidate->node);
+			usteer_ubus_bss_transition_request(si, 1, false, 0, true, validity_period, candidate);
 			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, &ev);
 		}
 		break;
