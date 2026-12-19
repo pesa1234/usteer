@@ -414,6 +414,10 @@ bool usteer_policy_can_perform_roam(struct sta_info *si)
 	if (si->connected != STA_CONNECTED)
 		return false;
 
+	/* Skip a station that has since connected to another node */
+	if (usteer_sta_info_moved(si))
+		return false;
+
 	/* Only trigger for STA with active roaming */
 	if (!si->sta->aggressiveness)
 		return false;

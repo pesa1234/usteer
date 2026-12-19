@@ -735,7 +735,7 @@ usteer_local_node_request_link_measurement(struct usteer_local_node *ln)
 		return;
 
 	list_for_each_entry(si, &node->sta_info, node_list) {
-		if (si->connected != STA_CONNECTED)
+		if (si->connected != STA_CONNECTED || usteer_sta_info_moved(si))
 			continue;
 
 		usteer_ubus_trigger_link_measurement(si);

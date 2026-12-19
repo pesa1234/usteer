@@ -172,6 +172,26 @@ usteer_sta_get(const uint8_t *addr, bool create)
 	return sta;
 }
 
+/* Whether a station connected to this node has since connected to another
+ * one. A station that roams to another host leaves its entry in hostapd on
+ * the host it left, until ap_max_inactivity runs out: there it stays a
+ * connected station, with the signal of its last frame. */
+bool usteer_sta_info_moved(struct sta_info *si)
+{
+	struct sta_info *other;
+
+	if (si->connected != STA_CONNECTED || !si->connected_since)
+		return false;
+
+	list_for_each_entry(other, &si->sta->nodes, list) {
+		if (other != si && other->connected == STA_CONNECTED &&
+		    other->connected_since > si->connected_since)
+			return true;
+	}
+
+	return false;
+}
+
 void usteer_sta_disconnected(struct sta_info *si)
 {
 	si->connected = STA_NOT_CONNECTED;

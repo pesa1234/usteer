@@ -377,6 +377,7 @@ bool usteer_sta_supports_beacon_measurement_mode(struct sta_info *si, enum ustee
 bool usteer_sta_supports_link_measurement(struct sta_info *si);
 
 void usteer_sta_disconnected(struct sta_info *si);
+bool usteer_sta_info_moved(struct sta_info *si);
 void usteer_sta_info_update_timeout(struct sta_info *si, int timeout);
 void usteer_sta_info_update(struct sta_info *si, int signal, bool avg);
 
