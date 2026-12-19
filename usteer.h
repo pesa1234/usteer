@@ -255,6 +255,8 @@ struct sta_info {
 	uint64_t created;
 	uint64_t seen;
 
+	/* When the station connected, 0 if unknown: to a local node as
+	 * nl80211 gives it, to a remote one as its host reports it */
 	uint64_t connected_since;
 	uint64_t last_connected;
 

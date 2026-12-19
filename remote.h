@@ -77,6 +77,9 @@ enum {
 	APMSG_STA_SEEN,
 	APMSG_STA_CONNECTED,
 	APMSG_STA_LAST_CONNECTED,
+	/* How long the station has been connected, in ms. Optional: a host
+	 * that does not know it skips it. */
+	APMSG_STA_CONNECTED_TIME,
 	__APMSG_STA_MAX
 };
 
@@ -88,6 +91,7 @@ struct apmsg_sta {
 	int timeout;
 	int seen;
 	int last_connected;
+	int connected_time; /* -1 if not sent */
 };
 
 bool parse_apmsg(struct apmsg *msg, struct blob_attr *data);

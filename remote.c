@@ -185,6 +185,14 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
 	si->seen = current_time - msg.seen;
 	si->last_connected = current_time - msg.last_connected;
 
+	/* When the station connected there, on the clock of this host: 0 if
+	 * the other host does not tell, the lowest time for a connection
+	 * older than this clock. */
+	si->connected_since = 0;
+	if (si->connected == STA_CONNECTED && msg.connected_time >= 0)
+		si->connected_since = current_time > (uint64_t) msg.connected_time ?
+				      current_time - msg.connected_time : 1;
+
 	/* Check if client roamed to this foreign node */
 	if ((connect_change || create) && si->connected == STA_CONNECTED) {
 		for_each_local_node(local_node) {
@@ -558,6 +566,12 @@ static void usteer_send_sta_info(struct sta_info *sta)
 	blob_put_int32(&buf, APMSG_STA_SEEN, seen);
 	blob_put_int32(&buf, APMSG_STA_LAST_CONNECTED, last_connected);
 	blob_put_int32(&buf, APMSG_STA_TIMEOUT, config.local_sta_timeout - seen);
+	if (sta->connected == STA_CONNECTED && sta->connected_since) {
+		uint64_t connected_time = current_time - sta->connected_since;
+
+		blob_put_int32(&buf, APMSG_STA_CONNECTED_TIME,
+			       connected_time < INT32_MAX ? connected_time : INT32_MAX);
+	}
 	blob_nest_end(&buf, c);
 }
 
