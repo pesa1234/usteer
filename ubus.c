@@ -187,6 +187,7 @@ struct cfg_item {
 	_cfg(I32, band_return_snr), \
 	_cfg(U32, band_return_interval), \
 	_cfg(U32, roam_reject_limit), \
+	_cfg(U32, moved_sta_timeout), \
 	_cfg(U32, roam_kick_delay), \
 	_cfg(U32, signal_diff_threshold), \
 	_cfg(U32, initial_connect_delay), \
@@ -1081,6 +1082,21 @@ void usteer_ubus_kick_client(struct sta_info *si, uint32_t kick_reason_code)
 	usteer_sta_disconnected(si);
 	si->kick_count++;
 	si->roam_kick = current_time;
+}
+
+/* Have hostapd forget a station that is gone. With silent no frame goes to
+ * it; a hostapd without silent sends a Disassociation frame, which the
+ * station ignores, being associated to another BSS. */
+void usteer_ubus_remove_client(struct sta_info *si)
+{
+	blob_buf_init(&b, 0);
+	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
+	blobmsg_add_u32(&b, "reason", 8); /* WLAN_REASON_DISASSOC_STA_HAS_LEFT */
+	blobmsg_add_u8(&b, "silent", 1);
+	if (usteer_ubus_sta_invoke(si, "del_client"))
+		return;
+
+	usteer_sta_disconnected(si);
 }
 
 void usteer_ubus_init(struct ubus_context *ctx)

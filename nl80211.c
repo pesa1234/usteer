@@ -346,6 +346,8 @@ static void nl80211_update_sta(struct usteer_node *node, struct sta_info *si)
 	struct nl_msg *msg;
 	int signal = NO_SIGNAL;
 
+	si->heard = 0;
+
 	if (!ln->nl80211.present)
 		return;
 
@@ -372,6 +374,9 @@ static void nl80211_update_sta(struct usteer_node *node, struct sta_info *si)
 	
 	if (tb_sta[NL80211_STA_INFO_CONNECTED_TIME])
 		si->connected_since = current_time - (nla_get_u32(tb_sta[NL80211_STA_INFO_CONNECTED_TIME]) * 1000);
+
+	if (tb_sta[NL80211_STA_INFO_INACTIVE_TIME])
+		si->heard = current_time - nla_get_u32(tb_sta[NL80211_STA_INFO_INACTIVE_TIME]);
 
 	usteer_sta_info_update(si, signal, true);
 

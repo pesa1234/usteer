@@ -215,6 +215,8 @@ struct usteer_config {
 
 	uint32_t roam_reject_limit;
 
+	uint32_t moved_sta_timeout;
+
 	uint32_t roam_kick_delay;
 
 	uint32_t band_steering_interval;
@@ -276,6 +278,14 @@ struct sta_info {
 	 * nl80211 gives it, to a remote one as its host reports it */
 	uint64_t connected_since;
 	uint64_t last_connected;
+
+	/* When a local node last heard the station, as nl80211 gives it, 0 if
+	 * unknown */
+	uint64_t heard;
+
+	/* Local nodes only: whether hostapd lets the station through, its key
+	 * handshake done */
+	bool authorized;
 
 	int signal;
 
@@ -410,6 +420,7 @@ bool usteer_band_steering_is_target(struct usteer_local_node *ln, struct usteer_
 
 void usteer_ubus_init(struct ubus_context *ctx);
 void usteer_ubus_kick_client(struct sta_info *si, uint32_t kick_reason_code);
+void usteer_ubus_remove_client(struct sta_info *si);
 int usteer_ubus_trigger_client_scan(struct sta_info *si);
 int usteer_ubus_band_steering_request(struct sta_info *si,
                                       uint8_t dialog_token,
@@ -437,6 +448,7 @@ bool usteer_sta_supports_link_measurement(struct sta_info *si);
 
 void usteer_sta_disconnected(struct sta_info *si);
 bool usteer_sta_info_moved(struct sta_info *si);
+bool usteer_sta_info_left(struct sta_info *si);
 void usteer_sta_info_update_timeout(struct sta_info *si, int timeout);
 void usteer_sta_info_update(struct sta_info *si, int signal, bool avg);
 

@@ -90,6 +90,7 @@ uci_usteer() {
 		roam_drop_threshold roam_drop_interval \
 		band_return_snr band_return_interval \
 		roam_reject_limit \
+		moved_sta_timeout \
 		link_measurement_interval \
 		band_steering_interval band_steering_min_snr band_steering_signal_threshold \
 		load_kick_threshold load_kick_delay load_kick_min_clients \

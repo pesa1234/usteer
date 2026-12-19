@@ -142,6 +142,12 @@ config usteer
 	# 5 GHz go on (0 disables)
 	#option roam_reject_limit 0
 
+	# When a client has been connected to another host for this long (ms) and has
+	# not been heard here since, have hostapd remove the entry it left here,
+	# without a frame to the client. Until then the other clients of this BSS
+	# cannot reach it. 3000 is a good value (0 disables)
+	#option moved_sta_timeout 0
+
 	# Timeout (ms) for client roam requests. usteer will kick the client after this times out.
 	#option roam_kick_delay 10000
 

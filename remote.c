@@ -656,7 +656,10 @@ static void usteer_send_sta_info(struct sta_info *sta)
 	blob_put_int32(&buf, APMSG_STA_SEEN, seen);
 	blob_put_int32(&buf, APMSG_STA_LAST_CONNECTED, last_connected);
 	blob_put_int32(&buf, APMSG_STA_TIMEOUT, config.local_sta_timeout - seen);
-	if (sta->connected == STA_CONNECTED && sta->connected_since) {
+	/* Anyone can associate with the address of a station, so leave the time out
+	 * until the key handshake is through: another host may remove the station
+	 * on it (moved_sta_timeout) */
+	if (sta->connected == STA_CONNECTED && sta->authorized && sta->connected_since) {
 		uint64_t connected_time = current_time - sta->connected_since;
 
 		blob_put_int32(&buf, APMSG_STA_CONNECTED_TIME,

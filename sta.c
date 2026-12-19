@@ -197,6 +197,39 @@ bool usteer_sta_info_moved(struct sta_info *si)
 	return false;
 }
 
+/* The times a station connected are good to the second nl80211 counts in, and
+ * to the delay of the message for a remote node */
+#define STA_CONNECTED_SLACK	2000
+
+/* Whether a station connected to this node left it for another host for good:
+ * it connected there clearly later, at least moved_sta_timeout ago, and this
+ * node has not heard it since. Stricter than usteer_sta_info_moved, since a
+ * station taken for gone loses its connection here. */
+bool usteer_sta_info_left(struct sta_info *si)
+{
+	struct sta_info *other;
+
+	if (!config.moved_sta_timeout || si->connected != STA_CONNECTED ||
+	    !si->connected_since || !si->heard)
+		return false;
+
+	list_for_each_entry(other, &si->sta->nodes, list) {
+		/* hostapd itself sees to the other BSSs of this host */
+		if (other->node->type != NODE_TYPE_REMOTE ||
+		    other->connected != STA_CONNECTED)
+			continue;
+
+		if (other->connected_since <= si->connected_since + STA_CONNECTED_SLACK ||
+		    other->connected_since + config.moved_sta_timeout > current_time ||
+		    si->heard > other->connected_since + STA_CONNECTED_SLACK)
+			continue;
+
+		return true;
+	}
+
+	return false;
+}
+
 bool
 usteer_mac_logged(const uint8_t *addr)
 {
@@ -291,6 +324,8 @@ void usteer_sta_disconnected(struct sta_info *si)
 	si->signal_history_pos = 0;
 	si->kick_time = 0;
 	si->connected_since = 0;
+	si->heard = 0;
+	si->authorized = false;
 	si->band_return_misses = 0;
 	si->roam_rejects = 0;
 	si->dbg.link_time = 0;

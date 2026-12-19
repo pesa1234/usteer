@@ -421,10 +421,12 @@ usteer_local_node_assoc_update(struct sta_info *si, struct blob_attr *data)
 {
 	enum {
 		MSG_ASSOC,
+		MSG_AUTHORIZED,
 		__MSG_MAX,
 	};
 	static struct blobmsg_policy policy[__MSG_MAX] = {
 		[MSG_ASSOC] = { "assoc", BLOBMSG_TYPE_BOOL },
+		[MSG_AUTHORIZED] = { "authorized", BLOBMSG_TYPE_BOOL },
 	};
 	struct blob_attr *tb[__MSG_MAX];
 	struct usteer_remote_node *rn;
@@ -433,6 +435,7 @@ usteer_local_node_assoc_update(struct sta_info *si, struct blob_attr *data)
 	bool roamed = false;
 
 	blobmsg_parse(policy, __MSG_MAX, tb, blobmsg_data(data), blobmsg_data_len(data));
+	si->authorized = tb[MSG_AUTHORIZED] && blobmsg_get_u8(tb[MSG_AUTHORIZED]);
 	if (tb[MSG_ASSOC] && blobmsg_get_u8(tb[MSG_ASSOC])) {
 		if (si->connected == STA_NOT_CONNECTED) {
 			/* New connection. Check if STA roamed. */
@@ -793,6 +796,42 @@ usteer_local_node_request_link_measurement(struct usteer_local_node *ln)
 	}
 }
 
+/* A station that connects to another host leaves its entry in hostapd and in
+ * the kernel here. As long as it is there, mac80211 sends the frames that the
+ * other stations of the BSS have for it to the entry, over the air, instead of
+ * handing them to the bridge, and they are lost. */
+static void
+usteer_local_node_remove_left(struct usteer_local_node *ln)
+{
+	struct usteer_node *node = &ln->node;
+	struct usteer_node_handler *h;
+	struct sta_info *si, *tmp;
+
+	if (!config.moved_sta_timeout)
+		return;
+
+	usteer_update_time();
+
+	list_for_each_entry_safe(si, tmp, &node->sta_info, node_list) {
+		if (!usteer_sta_info_left(si))
+			continue;
+
+		/* What is known of the station is up to local_sta_update old:
+		 * look again, it may have come back */
+		list_for_each_entry(h, &node_handlers, list) {
+			if (h->update_sta)
+				h->update_sta(node, si);
+		}
+
+		if (!usteer_sta_info_left(si))
+			continue;
+
+		MSG(VERBOSE, "station " MAC_ADDR_FMT " has connected to another host, removing it from node %s\n",
+		    MAC_ADDR_DATA(si->sta->addr), usteer_node_name(node));
+		usteer_ubus_remove_client(si);
+	}
+}
+
 static void
 usteer_local_node_update(struct uloop_timeout *timeout)
 {
@@ -812,6 +851,7 @@ usteer_local_node_update(struct uloop_timeout *timeout)
 
 	usteer_local_node_state_reset(ln);
 	uloop_timeout_set(&ln->req_timer, 1);
+	usteer_local_node_remove_left(ln);
 	usteer_local_node_kick(ln);
 	usteer_band_steering_perform_steer(ln);
 	usteer_local_node_request_link_measurement(ln);
