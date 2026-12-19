@@ -295,6 +295,43 @@ usteer_local_node_handle_link_measurement_report(struct usteer_local_node *ln, s
 	return 0;
 }
 
+/* Every notification of hostapd about a station of log_mac_list, but the
+ * requests, logged with their answer, and those of a connection refused to
+ * any station: an FT authentication refused shows there. */
+static void
+usteer_local_node_log_event(struct usteer_local_node *ln, const char *method,
+			    struct blob_attr *msg)
+{
+	static const struct blobmsg_policy policy = {
+		.name = "address",
+		.type = BLOBMSG_TYPE_STRING,
+	};
+	struct ether_addr *ea;
+	struct blob_attr *attr;
+	char what[64];
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(event_types); i++)
+		if (!strcmp(method, event_types[i]))
+			return;
+
+	blobmsg_parse(&policy, 1, &attr, blob_data(msg), blob_len(msg));
+	if (!attr)
+		return;
+
+	ea = ether_aton(blobmsg_get_string(attr));
+	if (!ea)
+		return;
+
+	if (!usteer_mac_logged(ea->ether_addr_octet) &&
+	    strcmp(method, "connect-refused") != 0 &&
+	    strcmp(method, "key-mismatch") != 0)
+		return;
+
+	snprintf(what, sizeof(what), "<- %s", method);
+	usteer_log_blob(ea->ether_addr_octet, &ln->node, what, msg);
+}
+
 static int
 usteer_handle_event(struct ubus_context *ctx, struct ubus_object *obj,
 		   struct ubus_request_data *req, const char *method,
@@ -321,12 +358,14 @@ usteer_handle_event(struct ubus_context *ctx, struct ubus_object *obj,
 	int freq = 0;
 	const char *addr_str;
 	const uint8_t *addr;
+	bool logged;
 	int i;
 	bool ret;
 
 	usteer_update_time();
 
 	ln = container_of(obj, struct usteer_local_node, ev.obj);
+	usteer_local_node_log_event(ln, method, msg);
 
 	if(!strcmp(method, "bss-transition-query")) {
 		return usteer_handle_bss_tm_query(ln, msg);
@@ -363,7 +402,13 @@ usteer_handle_event(struct ubus_context *ctx, struct ubus_object *obj,
 	if (!addr)
 		return UBUS_STATUS_INVALID_ARGUMENT;
 
+	logged = usteer_mac_logged(addr);
 	ret = usteer_handle_sta_event(node, addr, ev_type, freq, signal);
+	if (logged)
+		usteer_log(addr, node, "<- %s signal=%d freq=%d target=%s, %s",
+			   method, signal, freq,
+			   tb[EVENT_TARGET] ? blobmsg_get_string(tb[EVENT_TARGET]) : "-",
+			   ret ? "accepted" : "refused");
 
 	MSG(DEBUG, "received %s event from %s, signal=%d, freq=%d, handled:%s\n",
 	    method, addr_str, signal, freq, ret ? "true" : "false");
@@ -490,6 +535,7 @@ usteer_local_node_set_assoc(struct usteer_local_node *ln, struct blob_attr *cl)
 	struct sta_info *si;
 	struct sta *sta;
 	int n_assoc = 0;
+	int prev;
 	int rem;
 
 	usteer_update_time();
@@ -508,6 +554,7 @@ usteer_local_node_set_assoc(struct usteer_local_node *ln, struct blob_attr *cl)
 
 		sta = usteer_sta_get(addr, true);
 		si = usteer_sta_info_get(sta, node, &create);
+		prev = si->connected;
 		list_for_each_entry(h, &node_handlers, list) {
 			if (!h->update_sta)
 				continue;
@@ -522,6 +569,10 @@ usteer_local_node_set_assoc(struct usteer_local_node *ln, struct blob_attr *cl)
 
 		/* Read RRM information */
 		usteer_local_node_update_sta_rrm_wnm(si, cur);
+
+		if (prev == STA_NOT_CONNECTED && si->connected == STA_CONNECTED)
+			STA_LOG(si, "connected, signal %d dBm, rrm 0x%02x, bss transition %d, mbo %d",
+				si->signal, si->rrm, si->bss_transition, si->mbo);
 	}
 
 	node->n_assoc = n_assoc;
@@ -1035,6 +1086,24 @@ void config_get_aggressiveness_mac_list(struct blob_buf *buf)
 {
 	if (config.aggressiveness_mac_list)
 		blobmsg_add_blob(buf, config.aggressiveness_mac_list);
+}
+
+void config_set_log_mac_list(struct blob_attr *data)
+{
+	free(config.log_mac_list);
+
+	if (data && blobmsg_len(data))
+		config.log_mac_list = blob_memdup(data);
+	else
+		config.log_mac_list = NULL;
+
+	usteer_sta_update_logged();
+}
+
+void config_get_log_mac_list(struct blob_buf *buf)
+{
+	if (config.log_mac_list)
+		blobmsg_add_blob(buf, config.log_mac_list);
 }
 
 void usteer_local_nodes_init(struct ubus_context *ctx)

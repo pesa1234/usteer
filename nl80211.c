@@ -23,6 +23,7 @@
 
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -238,6 +239,105 @@ static void nl80211_free_node(struct usteer_node *node)
 	uloop_timeout_cancel(&ln->nl80211.update);
 }
 
+/* Bitrate of a NL80211_STA_INFO_*_BITRATE, in 100 kbit/s */
+/* A rate of a station as "34.4 Mbit/s HE-MCS 3 NSS 1 20 MHz GI 0.8" */
+static void nl80211_rate_text(struct nlattr *attr, char *buf, size_t len)
+{
+	static const char * const he_gi[] = { "0.8", "1.6", "3.2" };
+	struct nlattr *tb[NL80211_RATE_INFO_MAX + 1];
+	uint32_t rate = 0;
+	unsigned int gi;
+	int width = 20;
+	int n;
+
+	if (!attr || nla_parse_nested(tb, NL80211_RATE_INFO_MAX, attr, NULL)) {
+		snprintf(buf, len, "?");
+		return;
+	}
+
+	if (tb[NL80211_RATE_INFO_BITRATE32])
+		rate = nla_get_u32(tb[NL80211_RATE_INFO_BITRATE32]);
+	else if (tb[NL80211_RATE_INFO_BITRATE])
+		rate = nla_get_u16(tb[NL80211_RATE_INFO_BITRATE]);
+
+	if (tb[NL80211_RATE_INFO_40_MHZ_WIDTH])
+		width = 40;
+	else if (tb[NL80211_RATE_INFO_80_MHZ_WIDTH])
+		width = 80;
+	else if (tb[NL80211_RATE_INFO_80P80_MHZ_WIDTH] ||
+		 tb[NL80211_RATE_INFO_160_MHZ_WIDTH])
+		width = 160;
+
+	n = snprintf(buf, len, "%u.%u Mbit/s", rate / 10, rate % 10);
+	if (n < 0 || (size_t) n >= len)
+		return;
+
+	if (tb[NL80211_RATE_INFO_HE_MCS]) {
+		gi = tb[NL80211_RATE_INFO_HE_GI] ?
+		     nla_get_u8(tb[NL80211_RATE_INFO_HE_GI]) : 0;
+		snprintf(buf + n, len - n, " HE-MCS %u NSS %u %d MHz GI %s",
+			 nla_get_u8(tb[NL80211_RATE_INFO_HE_MCS]),
+			 tb[NL80211_RATE_INFO_HE_NSS] ?
+			 nla_get_u8(tb[NL80211_RATE_INFO_HE_NSS]) : 0,
+			 width, gi < ARRAY_SIZE(he_gi) ? he_gi[gi] : "?");
+	} else if (tb[NL80211_RATE_INFO_VHT_MCS]) {
+		snprintf(buf + n, len - n, " VHT-MCS %u NSS %u %d MHz%s",
+			 nla_get_u8(tb[NL80211_RATE_INFO_VHT_MCS]),
+			 tb[NL80211_RATE_INFO_VHT_NSS] ?
+			 nla_get_u8(tb[NL80211_RATE_INFO_VHT_NSS]) : 0,
+			 width, tb[NL80211_RATE_INFO_SHORT_GI] ? " SGI" : "");
+	} else if (tb[NL80211_RATE_INFO_MCS]) {
+		snprintf(buf + n, len - n, " HT-MCS %u %d MHz%s",
+			 nla_get_u8(tb[NL80211_RATE_INFO_MCS]), width,
+			 tb[NL80211_RATE_INFO_SHORT_GI] ? " SGI" : "");
+	}
+}
+
+#define NL80211_STA_U32(_tb, _attr) \
+	((_tb)[_attr] ? nla_get_u32((_tb)[_attr]) : 0)
+#define NL80211_STA_S8(_tb, _attr) \
+	((_tb)[_attr] ? (int8_t) nla_get_u8((_tb)[_attr]) : 0)
+
+/* How the link of a station of log_mac_list goes: every 10 s, and at once
+ * when its signal moves 3 dB, a frame to it fails, or it falls silent for
+ * 3 s, longer than a station in power save sleeps between frames, or comes
+ * back */
+static void nl80211_log_sta(struct sta_info *si, struct nlattr **tb_sta, int signal)
+{
+	uint32_t inactive = NL80211_STA_U32(tb_sta, NL80211_STA_INFO_INACTIVE_TIME);
+	uint32_t retries = NL80211_STA_U32(tb_sta, NL80211_STA_INFO_TX_RETRIES);
+	uint32_t failed = NL80211_STA_U32(tb_sta, NL80211_STA_INFO_TX_FAILED);
+	char tx[64], rx[64];
+	bool silent = inactive >= 3000;
+	bool fresh = !si->dbg.link_time;
+
+	if (!fresh &&
+	    current_time - si->dbg.link_time < 10000 &&
+	    abs(signal - si->dbg.link_signal) < 3 &&
+	    failed == si->dbg.tx_failed &&
+	    silent == si->dbg.link_inactive)
+		return;
+
+	nl80211_rate_text(tb_sta[NL80211_STA_INFO_TX_BITRATE], tx, sizeof(tx));
+	nl80211_rate_text(tb_sta[NL80211_STA_INFO_RX_BITRATE], rx, sizeof(rx));
+	STA_LOG(si, "link signal %d dBm (last %d, ack %d), inactive %u ms, "
+		"tx %s, rx %s, expected %u kbit/s, "
+		"retries +%d failed +%d, connected %u s",
+		signal, NL80211_STA_S8(tb_sta, NL80211_STA_INFO_SIGNAL),
+		NL80211_STA_S8(tb_sta, NL80211_STA_INFO_ACK_SIGNAL_AVG),
+		inactive, tx, rx,
+		NL80211_STA_U32(tb_sta, NL80211_STA_INFO_EXPECTED_THROUGHPUT),
+		fresh ? 0 : (int32_t) (retries - si->dbg.tx_retries),
+		fresh ? 0 : (int32_t) (failed - si->dbg.tx_failed),
+		NL80211_STA_U32(tb_sta, NL80211_STA_INFO_CONNECTED_TIME));
+
+	si->dbg.link_time = current_time;
+	si->dbg.link_signal = signal;
+	si->dbg.tx_retries = retries;
+	si->dbg.tx_failed = failed;
+	si->dbg.link_inactive = silent;
+}
+
 static void nl80211_update_sta(struct usteer_node *node, struct sta_info *si)
 {
 	struct nlattr *tb_sta[NL80211_STA_INFO_MAX + 1];
@@ -274,6 +374,9 @@ static void nl80211_update_sta(struct usteer_node *node, struct sta_info *si)
 		si->connected_since = current_time - (nla_get_u32(tb_sta[NL80211_STA_INFO_CONNECTED_TIME]) * 1000);
 
 	usteer_sta_info_update(si, signal, true);
+
+	if (si->sta->logged)
+		nl80211_log_sta(si, tb_sta, signal);
 
 nla_put_failure:
 	nlmsg_free(msg);

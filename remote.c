@@ -25,6 +25,7 @@
 #include <net/if.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 #include <libubox/vlist.h>
@@ -196,6 +197,22 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
 	si->bss_transition_known = si->connected == STA_CONNECTED &&
 				   msg.bss_transition >= 0;
 	si->bss_transition = si->bss_transition_known && msg.bss_transition;
+
+	/* What the other host makes of a station of log_mac_list: a new
+	 * connection or its end, a signal 3 dB off, or one heard anew */
+	if (sta->logged &&
+	    (create || connect_change ||
+	     abs(si->signal - si->dbg.remote_signal) >= 3 ||
+	     (si->connected != STA_CONNECTED &&
+	      si->seen > si->dbg.remote_seen + 1000))) {
+		STA_LOG(si, "remote %s, signal %d dBm, seen %d ms ago, last connected %d ms ago, connected for %d ms",
+			si->connected == STA_CONNECTED ? "connected" :
+			si->connected == STA_DISCONNECTED ? "disconnected" :
+			"not connected", si->signal, msg.seen,
+			msg.last_connected, msg.connected_time);
+		si->dbg.remote_signal = si->signal;
+		si->dbg.remote_seen = si->seen;
+	}
 
 	/* Check if client roamed to this foreign node */
 	if ((connect_change || create) && si->connected == STA_CONNECTED) {

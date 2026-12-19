@@ -262,6 +262,21 @@ is_more_kickable(struct sta_info *si_cur, struct sta_info *si_new)
 	return si_cur->signal > si_new->signal;
 }
 
+static const char *
+usteer_roam_state_name(enum roam_trigger_state state)
+{
+	switch (state) {
+	case ROAM_TRIGGER_IDLE:
+		return "idle";
+	case ROAM_TRIGGER_SCAN:
+		return "scan";
+	case ROAM_TRIGGER_SCAN_DONE:
+		return "scan done";
+	}
+
+	return "?";
+}
+
 static void
 usteer_roam_set_state(struct sta_info *si, enum roam_trigger_state state,
 		      struct uevent *ev)
@@ -271,6 +286,11 @@ usteer_roam_set_state(struct sta_info *si, enum roam_trigger_state state,
 		si->roam_tries = 0;
 		return;
 	}
+
+	if (si->roam_state != state)
+		STA_LOG(si, "roam state %s -> %s, signal %d dBm",
+			usteer_roam_state_name(si->roam_state),
+			usteer_roam_state_name(state), si->signal);
 
 	si->roam_event = current_time;
 
@@ -556,58 +576,64 @@ usteer_roam_fall_answered(struct sta_info *si)
 	       answer - si->roam_drop_time < 10000;
 }
 
-/* Whether a station may be asked to roam now; fall for the request for a
- * fall */
-static bool
-usteer_policy_can_roam(struct sta_info *si, uint32_t min_connected, bool fall)
+/* Why a station may not be asked to roam now, or NULL; fall for the request
+ * for a fall */
+static const char *
+usteer_policy_roam_block(struct sta_info *si, uint32_t min_connected, bool fall)
 {
 	/* Only trigger for connected STAs */
 	if (si->connected != STA_CONNECTED)
-		return false;
+		return "not connected";
 
 	/* Skip a station that has since connected to another node */
 	if (usteer_sta_info_moved(si))
-		return false;
+		return "connected to another node since";
 
 	/* Only trigger for STA with active roaming */
 	if (!si->sta->aggressiveness)
-		return false;
+		return "aggressiveness 0";
 
 	/* Skip on pending kick */
 	if (si->kick_time && si->kick_time <= current_time)
-		return false;
+		return "kick pending";
 
 	/* Skip if in validity period */
 	if (current_time < si->roam_transition_request_validity_end)
-		return false;
+		return "request still valid";
 
 	/* Skip on rejected transition. A request for a fall waits only after
 	 * another one of its kind was turned down: a station that had turned
-	 * down another request was not asked when its signal fell from -63 to
-	 * -86 dBm 40 seconds later, and associated anew. */
+	 * down a request to go back to 5 GHz was not asked when its signal
+	 * fell from -63 to -86 dBm 40 seconds later, and associated anew. */
 	if (si->bss_transition_response.status_code &&
 	    current_time - si->bss_transition_response.timestamp < config.steer_reject_timeout &&
 	    (!fall || usteer_roam_fall_answered(si)))
-		return false;
+		return "rejected within steer_reject_timeout";
 
 	/* Skip if transition accepted */
 	if (!si->bss_transition_response.status_code && current_time - si->bss_transition_response.timestamp < config.roam_kick_delay)
-		return false;
+		return "accepted within roam_kick_delay";
 
 	/* Skip on previous kick attempt */
 	if (current_time - si->roam_kick < config.roam_trigger_interval)
-		return false;
+		return "kicked within roam_trigger_interval";
 
 	/* Skip if connection is established shorter than min_connected */
 	if (current_time - si->connected_since < min_connected)
-		return false;
+		return "connected too shortly";
 
-	return true;
+	return NULL;
+}
+
+static bool
+usteer_policy_can_roam(struct sta_info *si, uint32_t min_connected)
+{
+	return !usteer_policy_roam_block(si, min_connected, false);
 }
 
 bool usteer_policy_can_perform_roam(struct sta_info *si)
 {
-	return usteer_policy_can_roam(si, config.roam_trigger_interval, false);
+	return usteer_policy_can_roam(si, config.roam_trigger_interval);
 }
 
 static bool
@@ -665,7 +691,7 @@ usteer_roam_signal_dropped(struct sta_info *si, int *peak)
 
 	/* A station that just arrived may be passing through: wait one
 	 * roam_drop_interval, not roam_trigger_interval */
-	return usteer_policy_can_roam(si, config.roam_drop_interval, true);
+	return !usteer_policy_roam_block(si, config.roam_drop_interval, true);
 }
 
 /* Name at once, without disassociation imminent, every node, each with its
@@ -717,7 +743,7 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
 	    !usteer_sta_supports_beacon_measurement_mode(si, BEACON_MEASUREMENT_ACTIVE))
 		return;
 
-	if (!usteer_policy_can_roam(si, config.roam_drop_interval, false))
+	if (!usteer_policy_can_roam(si, config.roam_drop_interval))
 		return;
 
 	/* The last request of this connection, once its validity is over:
@@ -830,6 +856,135 @@ usteer_roam_rejected_enough(struct sta_info *si)
 	return si->roam_rejects >= config.roam_reject_limit;
 }
 
+static uint32_t
+usteer_roam_hash(uint32_t hash, uint64_t val)
+{
+	int i;
+
+	for (i = 0; i < 8; i++) {
+		hash ^= (val >> (8 * i)) & 0xff;
+		hash *= 16777619;
+	}
+
+	return hash;
+}
+
+#define USTEER_ROAM_LOG_LEN	1400
+
+/* What roam_check goes by for a connected station of log_mac_list: its
+ * signal and the thresholds, why it may not be asked to roam, the requests
+ * and answers so far, what the other nodes hear of it and what it measured
+ * of them. Logged when any but a signal changes, or its signal by 3 dB. */
+static void
+usteer_roam_log(struct sta_info *si, int min_signal)
+{
+	struct usteer_measurement_report *mr;
+	struct sta_info *other;
+	const char *block;
+	uint32_t hash = 2166136261u;
+	char buf[USTEER_ROAM_LOG_LEN];
+	int len, peak;
+
+	if (!si->sta->logged || si->connected != STA_CONNECTED)
+		return;
+
+	block = usteer_policy_roam_block(si, config.roam_trigger_interval, false);
+	hash = usteer_roam_hash(hash, si->roam_state);
+	hash = usteer_roam_hash(hash, (uintptr_t) block);
+	hash = usteer_roam_hash(hash, si->roam_drop_time);
+	hash = usteer_roam_hash(hash, si->bss_transition_response.timestamp);
+	hash = usteer_roam_hash(hash, si->band_return_scan);
+	hash = usteer_roam_hash(hash, si->band_return_time);
+	hash = usteer_roam_hash(hash, si->roam_rejects);
+
+	list_for_each_entry(other, &si->sta->nodes, list) {
+		if (other == si)
+			continue;
+		hash = usteer_roam_hash(hash, (uintptr_t) other->node);
+		hash = usteer_roam_hash(hash, other->signal);
+		hash = usteer_roam_hash(hash, other->connected);
+	}
+
+	list_for_each_entry(mr, &si->sta->measurements, sta_list) {
+		hash = usteer_roam_hash(hash, (uintptr_t) mr->node);
+		hash = usteer_roam_hash(hash, mr->timestamp);
+	}
+
+	if (hash == si->dbg.roam_hash &&
+	    abs(si->signal - si->dbg.roam_signal) < 3)
+		return;
+
+	si->dbg.roam_hash = hash;
+	si->dbg.roam_signal = si->signal;
+
+	peak = usteer_sta_info_signal_peak(si, config.roam_drop_interval);
+	len = snprintf(buf, sizeof(buf),
+		       "roam signal %d dBm, peak %d in %u ms, scan below %d, "
+		       "trigger %d, state %s try %u, %s",
+		       si->signal, peak, config.roam_drop_interval, min_signal,
+		       config.roam_trigger_snr ?
+		       usteer_snr_to_signal(si->node, config.roam_trigger_snr) : 0,
+		       usteer_roam_state_name(si->roam_state), si->roam_tries,
+		       block ? block : "may roam");
+
+	if (si->roam_drop_time && si->roam_drop_time >= si->connected_since)
+		len += snprintf(buf + len, sizeof(buf) - len,
+				"; fall request %llu ms ago",
+				(unsigned long long) (current_time - si->roam_drop_time));
+
+	if (si->bss_transition_response.timestamp)
+		len += snprintf(buf + len, sizeof(buf) - len,
+				"; answer %u %llu ms ago",
+				si->bss_transition_response.status_code,
+				(unsigned long long) (current_time - si->bss_transition_response.timestamp));
+
+	if (si->roam_rejects)
+		len += snprintf(buf + len, sizeof(buf) - len,
+				"; turned down %u in a row", si->roam_rejects);
+
+	if (si->band_return_scan && si->band_return_scan >= si->connected_since)
+		len += snprintf(buf + len, sizeof(buf) - len,
+				"; band scan %llu ms ago",
+				(unsigned long long) (current_time - si->band_return_scan));
+
+	len += snprintf(buf + len, sizeof(buf) - len, "; heard:");
+	list_for_each_entry(other, &si->sta->nodes, list) {
+		if (other == si || len >= (int) sizeof(buf))
+			continue;
+
+		len += snprintf(buf + len, sizeof(buf) - len,
+				" %s %d dBm %llu ms",
+				usteer_node_name(other->node), other->signal,
+				(unsigned long long) (current_time - other->seen));
+		if (other->connected != STA_CONNECTED || len >= (int) sizeof(buf))
+			continue;
+
+		/* Since when, if its host tells: this decides whether the
+		 * station has moved there */
+		if (other->connected_since)
+			len += snprintf(buf + len, sizeof(buf) - len,
+					" connected for %llu ms",
+					(unsigned long long) (current_time - other->connected_since));
+		else
+			len += snprintf(buf + len, sizeof(buf) - len, " connected");
+	}
+
+	if (len < (int) sizeof(buf))
+		len += snprintf(buf + len, sizeof(buf) - len, "; measured:");
+	list_for_each_entry(mr, &si->sta->measurements, sta_list) {
+		if (len >= (int) sizeof(buf))
+			break;
+
+		len += snprintf(buf + len, sizeof(buf) - len,
+				" %s rcpi %u rsni %u %s %llu ms",
+				usteer_node_name(mr->node), mr->rcpi, mr->rsni,
+				mr->beacon ? "beacon" : "link",
+				(unsigned long long) (current_time - mr->timestamp));
+	}
+
+	usteer_log_text(si->sta->addr, si->node, buf);
+}
+
 static void
 usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 {
@@ -848,6 +1003,8 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 	min_signal = usteer_snr_to_signal(&ln->node, min_signal);
 
 	list_for_each_entry(si, &ln->node.sta_info, node_list) {
+		usteer_roam_log(si, min_signal);
+
 		if (usteer_roam_signal_dropped(si, &peak)) {
 			usteer_roam_name_every_node(ln, si, peak);
 			continue;

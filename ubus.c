@@ -169,6 +169,7 @@ struct cfg_item {
 	_cfg(BOOL, assoc_steering), \
 	_cfg(U32, aggressiveness), \
 	_cfg(ARRAY_CB, aggressiveness_mac_list), \
+	_cfg(ARRAY_CB, log_mac_list), \
 	_cfg(U32, aggressive_disassoc_timer), \
 	_cfg(I32, min_connect_snr), \
 	_cfg(I32, min_snr), \
@@ -615,6 +616,51 @@ struct ubus_object usteer_obj = {
 	.n_methods = ARRAY_SIZE(usteer_methods),
 };
 
+struct usteer_ubus_sta_req {
+	struct sta_info *si;
+	const char *method;
+};
+
+static void
+usteer_ubus_sta_reply_cb(struct ubus_request *req, int type, struct blob_attr *msg)
+{
+	struct usteer_ubus_sta_req *r = req->priv;
+	char what[64];
+
+	snprintf(what, sizeof(what), "<- %s reply", r->method);
+	usteer_log_blob(r->si->sta->addr, r->si->node, what, msg);
+}
+
+/* Call method of the hostapd of the station si with b. For a station of
+ * log_mac_list, log the call and the reply; for any station, a call that
+ * fails, but for the periodic Link Measurement requests. */
+static int
+usteer_ubus_sta_invoke(struct sta_info *si, const char *method)
+{
+	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
+	struct usteer_ubus_sta_req r = {
+		.si = si,
+		.method = method,
+	};
+	bool logged = si->sta->logged;
+	char what[64];
+	int ret;
+
+	if (logged) {
+		snprintf(what, sizeof(what), "-> %s", method);
+		usteer_log_blob(si->sta->addr, si->node, what, b.head);
+	}
+
+	ret = ubus_invoke(ubus_ctx, ln->obj_id, method, b.head,
+			  logged ? usteer_ubus_sta_reply_cb : NULL, &r, 100);
+	if (ret && (logged || strcmp(method, "link_measurement_req") != 0))
+		MSG(INFO, "%s for station " MAC_ADDR_FMT " on %s failed: %s\n",
+		    method, MAC_ADDR_DATA(si->sta->addr),
+		    usteer_node_name(si->node), ubus_strerror(ret));
+
+	return ret;
+}
+
 /* The Neighbor Report of a node a station of ln may go to, in hex as hostapd
  * gives it, or NULL */
 static const char *
@@ -795,7 +841,6 @@ usteer_ubus_send_bss_transition_request(struct sta_info *si,
 					struct usteer_node *target_node,
 					bool prefer)
 {
-	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
 
 	blob_buf_init(&b, 0);
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
@@ -817,7 +862,7 @@ usteer_ubus_send_bss_transition_request(struct sta_info *si,
 		MSG(VERBOSE, "roaming station " MAC_ADDR_FMT " to " MAC_ADDR_FMT " (%s) disassociation timer %u, signal %d\n", MAC_ADDR_DATA(si->sta->addr), MAC_ADDR_DATA(target_node->bssid), usteer_node_name(target_node), disassoc_timer, si->signal);
 		usteer_ubus_disassoc_add_neighbor(si, target_node);
 	}
-	return ubus_invoke(ubus_ctx, ln->obj_id, "bss_transition_request", b.head, NULL, 0, 100);
+	return usteer_ubus_sta_invoke(si, "bss_transition_request");
 }
 
 int usteer_ubus_bss_transition_request(struct sta_info *si,
@@ -882,14 +927,13 @@ int usteer_ubus_band_steering_request(struct sta_info *si,
 	blobmsg_close_array(&b, c);
 	if (sizeof(si->node) > 0) {
 		MSG(VERBOSE, "band steering station " MAC_ADDR_FMT " disassociation timer %u, signal %d\n", MAC_ADDR_DATA(si->sta->addr), disassoc_timer, si->signal);
-		return ubus_invoke(ubus_ctx, ln->obj_id, "bss_transition_request", b.head, NULL, 0, 100);
+		return usteer_ubus_sta_invoke(si, "bss_transition_request");
 	} else
 		MSG(VERBOSE, "band steering no targets found for station " MAC_ADDR_FMT "\n", MAC_ADDR_DATA(si->sta->addr));
 }
 
 int usteer_ubus_trigger_link_measurement(struct sta_info *si)
 {
-	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
 
 	if (!usteer_sta_supports_link_measurement(si))
 		return 0;
@@ -898,7 +942,7 @@ int usteer_ubus_trigger_link_measurement(struct sta_info *si)
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
 	blobmsg_add_u32(&b, "tx-power-used", 5);
 	blobmsg_add_u32(&b, "tx-power-max", 10);
-	return ubus_invoke(ubus_ctx, ln->obj_id, "link_measurement_req", b.head, NULL, 0, 100);
+	return usteer_ubus_sta_invoke(si, "link_measurement_req");
 }
 
 #define USTEER_SCAN_MAX_CHANNELS	32
@@ -970,7 +1014,6 @@ usteer_scan_channel_add(struct usteer_scan_channel *list, int n,
 
 int usteer_ubus_trigger_client_scan(struct sta_info *si)
 {
-	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
 	struct usteer_scan_channel list[USTEER_SCAN_MAX_CHANNELS];
 	struct usteer_remote_node *rn;
 	struct usteer_node *node;
@@ -1024,18 +1067,17 @@ int usteer_ubus_trigger_client_scan(struct sta_info *si)
 	}
 	blobmsg_close_array(&b, reports);
 
-	return ubus_invoke(ubus_ctx, ln->obj_id, "rrm_beacon_req", b.head, NULL, 0, 100);
+	return usteer_ubus_sta_invoke(si, "rrm_beacon_req");
 }
 
 void usteer_ubus_kick_client(struct sta_info *si, uint32_t kick_reason_code)
 {
-	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
 
 	blob_buf_init(&b, 0);
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
 	blobmsg_add_u32(&b, "reason", kick_reason_code);
 	blobmsg_add_u8(&b, "deauth", 1);
-	ubus_invoke(ubus_ctx, ln->obj_id, "del_client", b.head, NULL, 0, 100);
+	usteer_ubus_sta_invoke(si, "del_client");
 	usteer_sta_disconnected(si);
 	si->kick_count++;
 	si->roam_kick = current_time;

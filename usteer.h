@@ -186,6 +186,7 @@ struct usteer_config {
 
 	uint32_t aggressiveness;
 	struct blob_attr *aggressiveness_mac_list;
+	struct blob_attr *log_mac_list;
 	uint32_t aggressive_disassoc_timer;
 	uint32_t reassociation_delay;
 
@@ -314,6 +315,21 @@ struct sta_info {
 		uint64_t timestamp;
 	} bss_transition_response;
 
+	/* What was logged last of a station of log_mac_list */
+	struct {
+		uint64_t link_time;
+		int link_signal;
+		uint32_t tx_retries;
+		uint32_t tx_failed;
+		bool link_inactive;
+
+		int remote_signal;
+		uint64_t remote_seen;
+
+		int roam_signal;
+		uint32_t roam_hash;
+	} dbg;
+
 	struct {
 		bool below_snr;
 		int signal_threshold;
@@ -337,6 +353,9 @@ struct sta {
 	uint8_t seen_5ghz : 1;
 
 	uint32_t aggressiveness;
+
+	/* In log_mac_list */
+	bool logged;
 
 	uint8_t addr[6];
 };
@@ -448,6 +467,9 @@ void config_get_host_list(struct blob_buf *buf);
 void config_set_aggressiveness_mac_list(struct blob_attr *data);
 void config_get_aggressiveness_mac_list(struct blob_buf *buf);
 
+void config_set_log_mac_list(struct blob_attr *data);
+void config_get_log_mac_list(struct blob_buf *buf);
+
 int usteer_interface_init(void);
 void usteer_interface_add(const char *name);
 void usteer_sta_node_cleanup(struct usteer_node *node);
@@ -472,4 +494,23 @@ usteer_measurement_report_add(struct sta *sta, struct usteer_node *node, uint8_t
 
 
 int usteer_ubus_trigger_link_measurement(struct sta_info *si);
+
+/* What usteer does with the stations of log_mac_list, and what hostapd says
+ * of them, goes to the log as "dbg <station> <node>: ..." */
+bool usteer_mac_logged(const uint8_t *addr);
+void usteer_sta_update_logged(void);
+void usteer_log_text(const uint8_t *addr, struct usteer_node *node,
+		     const char *text);
+void usteer_log(const uint8_t *addr, struct usteer_node *node,
+		const char *format, ...) __attribute__((format(printf, 3, 4)));
+void usteer_log_blob(const uint8_t *addr, struct usteer_node *node,
+		     const char *what, struct blob_attr *msg);
+
+#define STA_LOG(_si, _format, ...)						\
+	do {									\
+		if ((_si)->sta->logged)						\
+			usteer_log((_si)->sta->addr, (_si)->node, _format,	\
+				   ##__VA_ARGS__);				\
+	} while (0)
+
 #endif

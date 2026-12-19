@@ -86,6 +86,12 @@ config usteer
 	# List of MACs (lower case) to set aggressiveness per station (ff:ff:ff:ff:ff,2)
 	#list aggressiveness_mac_list ''
 
+	# List of MACs of stations to follow in the log, with debug_level 2 or
+	# more: what hostapd notifies of them and the replies to the requests
+	# usteer sends them, how their link goes and what roaming goes by, as
+	# lines "dbg <station> <node>: ..."
+	#list log_mac_list ''
+
 	# Timeout (in ms) after which a association following a disassociation is not seen
 	# as a roam
 	#option roam_process_timeout 5000

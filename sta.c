@@ -17,6 +17,10 @@
  *   Copyright (C) 2020 John Crispin <john@phrozen.org> 
  */
 
+#include <stdarg.h>
+#include <strings.h>
+#include <libubox/blobmsg_json.h>
+
 #include "usteer.h"
 
 static int
@@ -168,6 +172,7 @@ usteer_sta_get(const uint8_t *addr, bool create)
 	avl_insert(&stations, &sta->avl);
 	INIT_LIST_HEAD(&sta->nodes);
 	INIT_LIST_HEAD(&sta->measurements);
+	sta->logged = usteer_mac_logged(addr);
 
 	return sta;
 }
@@ -192,6 +197,93 @@ bool usteer_sta_info_moved(struct sta_info *si)
 	return false;
 }
 
+bool
+usteer_mac_logged(const uint8_t *addr)
+{
+	struct blob_attr *cur;
+	char mac[18];
+	int rem;
+
+	if (!config.log_mac_list)
+		return false;
+
+	snprintf(mac, sizeof(mac), MAC_ADDR_FMT, MAC_ADDR_DATA(addr));
+	blobmsg_for_each_attr(cur, config.log_mac_list, rem) {
+		if (blobmsg_type(cur) != BLOBMSG_TYPE_STRING)
+			continue;
+
+		if (!strcasecmp(blobmsg_get_string(cur), mac))
+			return true;
+	}
+
+	return false;
+}
+
+void
+usteer_sta_update_logged(void)
+{
+	struct sta *sta;
+
+	avl_for_each_element(&stations, sta, avl)
+		sta->logged = usteer_mac_logged(sta->addr);
+}
+
+/* syslog() cuts a message at 1 KiB: a longer text goes in parts. The lines
+ * go at the level of MSG_VERBOSE: a debug_level of 2 or more shows them. */
+#define USTEER_LOG_PART	768
+
+void
+usteer_log_text(const uint8_t *addr, struct usteer_node *node, const char *text)
+{
+	const char *name = node ? usteer_node_name(node) : "-";
+	size_t len = strlen(text);
+	int parts = (len + USTEER_LOG_PART - 1) / USTEER_LOG_PART;
+	int i;
+
+	if (parts <= 1) {
+		MSG(VERBOSE, "dbg " MAC_ADDR_FMT " %s: %s\n", MAC_ADDR_DATA(addr),
+		    name, text);
+		return;
+	}
+
+	for (i = 0; i < parts; i++)
+		MSG(VERBOSE, "dbg " MAC_ADDR_FMT " %s: [%d/%d] %.*s\n",
+		    MAC_ADDR_DATA(addr), name, i + 1, parts, USTEER_LOG_PART,
+		    text + i * USTEER_LOG_PART);
+}
+
+void
+usteer_log(const uint8_t *addr, struct usteer_node *node, const char *format, ...)
+{
+	char buf[1536];
+	va_list ap;
+
+	va_start(ap, format);
+	vsnprintf(buf, sizeof(buf), format, ap);
+	va_end(ap);
+
+	usteer_log_text(addr, node, buf);
+}
+
+void
+usteer_log_blob(const uint8_t *addr, struct usteer_node *node,
+		const char *what, struct blob_attr *msg)
+{
+	char *json, *text;
+
+	json = blobmsg_format_json(msg, true);
+	if (!json)
+		return;
+
+	text = malloc(strlen(what) + strlen(json) + 2);
+	if (text) {
+		sprintf(text, "%s %s", what, json);
+		usteer_log_text(addr, node, text);
+		free(text);
+	}
+	free(json);
+}
+
 void usteer_sta_disconnected(struct sta_info *si)
 {
 	si->connected = STA_NOT_CONNECTED;
@@ -201,6 +293,7 @@ void usteer_sta_disconnected(struct sta_info *si)
 	si->connected_since = 0;
 	si->band_return_misses = 0;
 	si->roam_rejects = 0;
+	si->dbg.link_time = 0;
 	usteer_sta_info_update_timeout(si, config.local_sta_timeout);
 }
 
