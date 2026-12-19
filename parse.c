@@ -172,6 +172,7 @@ bool parse_apmsg_sta(struct apmsg_sta *msg, struct blob_attr *data)
 		[APMSG_STA_CONNECTED] = { .type = BLOB_ATTR_INT8 },
 		[APMSG_STA_LAST_CONNECTED] = { .type = BLOB_ATTR_INT32 },
 		[APMSG_STA_CONNECTED_TIME] = { .type = BLOB_ATTR_INT32 },
+		[APMSG_STA_BSS_TRANSITION] = { .type = BLOB_ATTR_INT8 },
 	};
 	struct blob_attr *tb[__APMSG_STA_MAX];
 
@@ -200,6 +201,8 @@ bool parse_apmsg_sta(struct apmsg_sta *msg, struct blob_attr *data)
 		msg->connected_time = blob_get_int32(tb[APMSG_STA_CONNECTED_TIME]);
 	if (msg->connected_time < 0)
 		msg->connected_time = -1;
+	msg->bss_transition = tb[APMSG_STA_BSS_TRANSITION] ?
+			      !!blob_get_int8(tb[APMSG_STA_BSS_TRANSITION]) : -1;
 
 	return true;
 }

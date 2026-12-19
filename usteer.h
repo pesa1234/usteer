@@ -286,6 +286,8 @@ struct sta_info {
 
 	uint8_t rrm;
 	bool bss_transition;
+	/* Of a station of a remote node: whether its host told */
+	bool bss_transition_known;
 	bool mbo;
 
 	enum roam_trigger_state roam_state;

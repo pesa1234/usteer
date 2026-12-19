@@ -55,6 +55,11 @@ usteer_ubus_get_clients(struct ubus_context *ctx, struct ubus_object *obj,
 			_cur_n = blobmsg_open_table(&b, usteer_node_name(si->node));
 			blobmsg_add_u8(&b, "connected", si->connected);
 			blobmsg_add_u32(&b, "signal", si->signal);
+			if (si->connected == STA_CONNECTED &&
+			    (si->node->type == NODE_TYPE_LOCAL ||
+			     si->bss_transition_known))
+				blobmsg_add_u8(&b, "bss-transition-management",
+					       si->bss_transition);
 			blobmsg_close_table(&b, _cur_n);
 		}
 		blobmsg_close_table(&b, _s);

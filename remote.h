@@ -80,6 +80,9 @@ enum {
 	/* How long the station has been connected, in ms. Optional: a host
 	 * that does not know it skips it. */
 	APMSG_STA_CONNECTED_TIME,
+	/* Whether a connected station supports BSS transition management.
+	 * Optional as well. */
+	APMSG_STA_BSS_TRANSITION,
 	__APMSG_STA_MAX
 };
 
@@ -92,6 +95,7 @@ struct apmsg_sta {
 	int seen;
 	int last_connected;
 	int connected_time; /* -1 if not sent */
+	int bss_transition; /* -1 if not sent */
 };
 
 bool parse_apmsg(struct apmsg *msg, struct blob_attr *data);
