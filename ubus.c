@@ -632,11 +632,18 @@ usteer_ubus_sta_reply_cb(struct ubus_request *req, int type, struct blob_attr *m
 	usteer_log_blob(r->si->sta->addr, r->si->node, what, msg);
 }
 
-/* Call method of the hostapd of the station si with b. For a station of
- * log_mac_list, log the call and the reply; for any station, a call that
- * fails, but for the periodic Link Measurement requests. */
+#define STA_INVOKE_TIMEOUT	100
+
+/* del_client is answered once the driver has removed the station, and hostapd
+ * gets to it only after it has waited, up to 100 ms, for the answer of usteer
+ * to a probe, authentication or association request that came meanwhile */
+#define STA_DEL_TIMEOUT		1000
+
+/* Call method of the hostapd of the station si with b, and wait timeout ms for
+ * the reply. For a station of log_mac_list, log the call and the reply; for any
+ * station, a call that fails, but for the periodic Link Measurement requests. */
 static int
-usteer_ubus_sta_invoke(struct sta_info *si, const char *method)
+usteer_ubus_sta_invoke(struct sta_info *si, const char *method, int timeout)
 {
 	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
 	struct usteer_ubus_sta_req r = {
@@ -653,7 +660,7 @@ usteer_ubus_sta_invoke(struct sta_info *si, const char *method)
 	}
 
 	ret = ubus_invoke(ubus_ctx, ln->obj_id, method, b.head,
-			  logged ? usteer_ubus_sta_reply_cb : NULL, &r, 100);
+			  logged ? usteer_ubus_sta_reply_cb : NULL, &r, timeout);
 	if (ret && (logged || strcmp(method, "link_measurement_req") != 0))
 		MSG(INFO, "%s for station " MAC_ADDR_FMT " on %s failed: %s\n",
 		    method, MAC_ADDR_DATA(si->sta->addr),
@@ -863,7 +870,7 @@ usteer_ubus_send_bss_transition_request(struct sta_info *si,
 		MSG(VERBOSE, "roaming station " MAC_ADDR_FMT " to " MAC_ADDR_FMT " (%s) disassociation timer %u, signal %d\n", MAC_ADDR_DATA(si->sta->addr), MAC_ADDR_DATA(target_node->bssid), usteer_node_name(target_node), disassoc_timer, si->signal);
 		usteer_ubus_disassoc_add_neighbor(si, target_node);
 	}
-	return usteer_ubus_sta_invoke(si, "bss_transition_request");
+	return usteer_ubus_sta_invoke(si, "bss_transition_request", STA_INVOKE_TIMEOUT);
 }
 
 int usteer_ubus_bss_transition_request(struct sta_info *si,
@@ -928,7 +935,7 @@ int usteer_ubus_band_steering_request(struct sta_info *si,
 	blobmsg_close_array(&b, c);
 	if (sizeof(si->node) > 0) {
 		MSG(VERBOSE, "band steering station " MAC_ADDR_FMT " disassociation timer %u, signal %d\n", MAC_ADDR_DATA(si->sta->addr), disassoc_timer, si->signal);
-		return usteer_ubus_sta_invoke(si, "bss_transition_request");
+		return usteer_ubus_sta_invoke(si, "bss_transition_request", STA_INVOKE_TIMEOUT);
 	} else
 		MSG(VERBOSE, "band steering no targets found for station " MAC_ADDR_FMT "\n", MAC_ADDR_DATA(si->sta->addr));
 }
@@ -943,7 +950,7 @@ int usteer_ubus_trigger_link_measurement(struct sta_info *si)
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
 	blobmsg_add_u32(&b, "tx-power-used", 5);
 	blobmsg_add_u32(&b, "tx-power-max", 10);
-	return usteer_ubus_sta_invoke(si, "link_measurement_req");
+	return usteer_ubus_sta_invoke(si, "link_measurement_req", STA_INVOKE_TIMEOUT);
 }
 
 #define USTEER_SCAN_MAX_CHANNELS	32
@@ -1068,7 +1075,7 @@ int usteer_ubus_trigger_client_scan(struct sta_info *si)
 	}
 	blobmsg_close_array(&b, reports);
 
-	return usteer_ubus_sta_invoke(si, "rrm_beacon_req");
+	return usteer_ubus_sta_invoke(si, "rrm_beacon_req", STA_INVOKE_TIMEOUT);
 }
 
 void usteer_ubus_kick_client(struct sta_info *si, uint32_t kick_reason_code)
@@ -1078,7 +1085,7 @@ void usteer_ubus_kick_client(struct sta_info *si, uint32_t kick_reason_code)
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
 	blobmsg_add_u32(&b, "reason", kick_reason_code);
 	blobmsg_add_u8(&b, "deauth", 1);
-	usteer_ubus_sta_invoke(si, "del_client");
+	usteer_ubus_sta_invoke(si, "del_client", STA_DEL_TIMEOUT);
 	usteer_sta_disconnected(si);
 	si->kick_count++;
 	si->roam_kick = current_time;
@@ -1093,7 +1100,7 @@ void usteer_ubus_remove_client(struct sta_info *si)
 	blobmsg_printf(&b, "addr", MAC_ADDR_FMT, MAC_ADDR_DATA(si->sta->addr));
 	blobmsg_add_u32(&b, "reason", 8); /* WLAN_REASON_DISASSOC_STA_HAS_LEFT */
 	blobmsg_add_u8(&b, "silent", 1);
-	if (usteer_ubus_sta_invoke(si, "del_client"))
+	if (usteer_ubus_sta_invoke(si, "del_client", STA_DEL_TIMEOUT))
 		return;
 
 	usteer_sta_disconnected(si);
