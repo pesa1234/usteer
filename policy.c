@@ -666,8 +666,9 @@ usteer_roam_signal_dropped(struct sta_info *si, int *peak)
 	return usteer_policy_can_roam(si, config.roam_drop_interval, true);
 }
 
-/* Name at once, without disassociation imminent, every node, and let the
- * station choose from its own scan while it still hears them */
+/* Name at once, without disassociation imminent, every node, each with its
+ * preference, and let the station choose from its own scan while it still
+ * hears them */
 static void
 usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
 			    int peak)
@@ -680,7 +681,7 @@ usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
 	si->roam_drop_time = current_time;
 	si->roam_transition_request_validity_end = current_time + 10000;
 	validity_period = 10000 / usteer_local_node_get_beacon_interval(ln);
-	usteer_ubus_bss_transition_request(si, 1, false, 0, true, validity_period, NULL);
+	usteer_ubus_bss_transition_request_fall(si, 1, true, validity_period);
 }
 
 static void

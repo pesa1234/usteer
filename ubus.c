@@ -606,8 +606,10 @@ struct ubus_object usteer_obj = {
 	.n_methods = ARRAY_SIZE(usteer_methods),
 };
 
-static bool
-usteer_add_nr_entry(struct usteer_node *ln, struct usteer_node *node)
+/* The Neighbor Report of a node a station of ln may go to, in hex as hostapd
+ * gives it, or NULL */
+static const char *
+usteer_nr_hex(struct usteer_node *ln, struct usteer_node *node)
 {
 	struct blobmsg_policy policy[3] = {
 		{ .type = BLOBMSG_TYPE_STRING },
@@ -617,25 +619,88 @@ usteer_add_nr_entry(struct usteer_node *ln, struct usteer_node *node)
 	struct blob_attr *tb[3];
 
 	if (!node->rrm_nr)
-		return false;
+		return NULL;
 
 	if (strcmp(ln->ssid, node->ssid) != 0)
-		return false;
+		return NULL;
 
 	if (!usteer_policy_node_below_max_assoc(node))
-		return false;
+		return NULL;
 
 	blobmsg_parse_array(policy, ARRAY_SIZE(tb), tb,
 			    blobmsg_data(node->rrm_nr),
 			    blobmsg_data_len(node->rrm_nr));
 	if (!tb[2])
+		return NULL;
+
+	return blobmsg_get_string(tb[2]);
+}
+
+static bool
+usteer_add_nr_entry(struct usteer_node *ln, struct usteer_node *node)
+{
+	const char *nr = usteer_nr_hex(ln, node);
+
+	if (!nr)
 		return false;
 
-	blobmsg_add_field(&b, BLOBMSG_TYPE_STRING, "",
-			  blobmsg_data(tb[2]),
-			  blobmsg_data_len(tb[2]));
-	
+	blobmsg_add_string(&b, "", nr);
 	return true;
+}
+
+/* BSSID, BSSID Information, Operating Class, Channel Number, PHY Type */
+#define USTEER_NR_FIXED_LEN 13
+#define USTEER_NR_CANDIDATE_PREFERENCE 3
+
+/* Add a Neighbor Report with a BSS Transition Candidate Preference
+ * subelement, before the first subelement of a higher ID: they go in
+ * increasing order of their ID (802.11-2024 9.4.2.35). One that has a
+ * preference already, or does not parse, goes as it is. */
+static void
+usteer_add_nr_entry_pref(const char *nr, uint8_t pref)
+{
+	char buf[2 * 255 + 1];
+	size_t len = strlen(nr);
+	size_t pos = 2 * USTEER_NR_FIXED_LEN;
+	unsigned int id, sublen;
+
+	if (len < pos || len + 6 > sizeof(buf) - 1)
+		goto unchanged;
+
+	while (pos + 4 <= len && sscanf(nr + pos, "%2x%2x", &id, &sublen) == 2) {
+		if (id == USTEER_NR_CANDIDATE_PREFERENCE)
+			goto unchanged;
+		if (id > USTEER_NR_CANDIDATE_PREFERENCE)
+			break;
+		pos += 4 + 2 * sublen;
+	}
+
+	if (pos > len)
+		goto unchanged;
+
+	snprintf(buf, sizeof(buf), "%.*s%02x01%02x%s", (int) pos, nr,
+		 USTEER_NR_CANDIDATE_PREFERENCE, pref, nr + pos);
+	blobmsg_add_string(&b, "", buf);
+	return;
+
+unchanged:
+	blobmsg_add_string(&b, "", nr);
+}
+
+/* For a station whose signal falls fast: the upper band of another host
+ * first, where it is best off if it hears it well enough already; else the
+ * 2.4 GHz of its own host, which reaches further and keeps it on the same
+ * host; then the 2.4 GHz of another host; the upper band of its own host
+ * last, as a station leaving its host on 2.4 GHz leaves that behind too. */
+static uint8_t
+usteer_fall_preference(struct usteer_node *node)
+{
+	bool upper = node->freq > 4000;
+
+	if (node->type == NODE_TYPE_REMOTE)
+		return upper ? 255 : 150;
+
+	return upper ? 100 : 200;
 }
 
 static void
@@ -648,24 +713,31 @@ usteer_ubus_disassoc_add_neighbor(struct sta_info *si, struct usteer_node *node)
 	blobmsg_close_array(&b, c);
 }
 
+/* Name every node but the station's own. With prefer, each goes with the
+ * BSS Transition Candidate Preference of usteer_fall_preference(), the most
+ * preferred first. */
 static void
-usteer_ubus_disassoc_add_neighbors(struct sta_info *si)
+usteer_ubus_disassoc_add_neighbors(struct sta_info *si, bool prefer)
 {
 	struct usteer_node *node, *last_remote_neighbor = NULL;
-	int i = 0;
+	struct usteer_node *list[32];
+	unsigned int max = config.max_neighbor_reports;
+	unsigned int i = 0, j;
 	void *c;
 
-	c = blobmsg_open_array(&b, "neighbors");
+	if (max > ARRAY_SIZE(list))
+		max = ARRAY_SIZE(list);
+
 	for_each_local_node(node) {
-		if (i >= config.max_neighbor_reports)
+		if (i >= max)
 			break;
 		if (si->node == node)
 			continue;
-		if (usteer_add_nr_entry(si->node, node))
-			i++;
+		if (usteer_nr_hex(si->node, node))
+			list[i++] = node;
 	}
 
-	while (i < config.max_neighbor_reports) {
+	while (i < max) {
 		node = usteer_node_get_next_neighbor(si->node, last_remote_neighbor);
 		if (!node) {
 			/* No more nodes available */
@@ -673,19 +745,46 @@ usteer_ubus_disassoc_add_neighbors(struct sta_info *si)
 		}
 
 		last_remote_neighbor = node;
-		if (usteer_add_nr_entry(si->node, node))
-			i++;
+		if (usteer_nr_hex(si->node, node))
+			list[i++] = node;
+	}
+
+	if (prefer) {
+		/* Most preferred first, the order otherwise kept */
+		for (j = 1; j < i; j++) {
+			struct usteer_node *cur = list[j];
+			int k = j - 1;
+
+			while (k >= 0 && usteer_fall_preference(list[k]) <
+					 usteer_fall_preference(cur)) {
+				list[k + 1] = list[k];
+				k--;
+			}
+			list[k + 1] = cur;
+		}
+	}
+
+	c = blobmsg_open_array(&b, "neighbors");
+	for (j = 0; j < i; j++) {
+		const char *nr = usteer_nr_hex(si->node, list[j]);
+
+		if (prefer)
+			usteer_add_nr_entry_pref(nr, usteer_fall_preference(list[j]));
+		else
+			blobmsg_add_string(&b, "", nr);
 	}
 	blobmsg_close_array(&b, c);
 }
 
-int usteer_ubus_bss_transition_request(struct sta_info *si,
-                                       uint8_t dialog_token,
-                                       bool disassoc_imminent,
-                                       uint32_t disassoc_timer,
-                                       bool abridged,
-                                       uint8_t validity_period,
-                                       struct usteer_node *target_node)
+static int
+usteer_ubus_send_bss_transition_request(struct sta_info *si,
+					uint8_t dialog_token,
+					bool disassoc_imminent,
+					uint32_t disassoc_timer,
+					bool abridged,
+					uint8_t validity_period,
+					struct usteer_node *target_node,
+					bool prefer)
 {
 	struct usteer_local_node *ln = container_of(si->node, struct usteer_local_node, node);
 
@@ -704,12 +803,40 @@ int usteer_ubus_bss_transition_request(struct sta_info *si,
 	if (!target_node) {
 		/* Add all known neighbors if no specific target set */
 		MSG(VERBOSE, "roaming station " MAC_ADDR_FMT " without target\n", MAC_ADDR_DATA(si->sta->addr));
-		usteer_ubus_disassoc_add_neighbors(si);
+		usteer_ubus_disassoc_add_neighbors(si, prefer);
 	} else {
 		MSG(VERBOSE, "roaming station " MAC_ADDR_FMT " to " MAC_ADDR_FMT " (%s) disassociation timer %u, signal %d\n", MAC_ADDR_DATA(si->sta->addr), MAC_ADDR_DATA(target_node->bssid), usteer_node_name(target_node), disassoc_timer, si->signal);
 		usteer_ubus_disassoc_add_neighbor(si, target_node);
 	}
 	return ubus_invoke(ubus_ctx, ln->obj_id, "bss_transition_request", b.head, NULL, 0, 100);
+}
+
+int usteer_ubus_bss_transition_request(struct sta_info *si,
+                                       uint8_t dialog_token,
+                                       bool disassoc_imminent,
+                                       uint32_t disassoc_timer,
+                                       bool abridged,
+                                       uint8_t validity_period,
+                                       struct usteer_node *target_node)
+{
+	return usteer_ubus_send_bss_transition_request(si, dialog_token,
+						       disassoc_imminent,
+						       disassoc_timer, abridged,
+						       validity_period,
+						       target_node, false);
+}
+
+/* Name every node, without disassociation imminent, to a station whose
+ * signal falls fast, each with its preference */
+int usteer_ubus_bss_transition_request_fall(struct sta_info *si,
+					    uint8_t dialog_token,
+					    bool abridged,
+					    uint8_t validity_period)
+{
+	return usteer_ubus_send_bss_transition_request(si, dialog_token, false,
+						       0, abridged,
+						       validity_period, NULL,
+						       true);
 }
 
 int usteer_ubus_band_steering_request(struct sta_info *si,
