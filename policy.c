@@ -519,6 +519,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
 		if (!si->roam_transition_start)
 			si->roam_transition_start = current_time;
 		si->roam_transition_request_validity_end = current_time + 10000;
+		si->roam_request_time = current_time;
+		si->roam_request_counted = false;
 		validity_period = 10000 / usteer_local_node_get_beacon_interval(ln); /* ~ 10 seconds */
 		if (si->sta->aggressiveness >= 2) {
 			if (!si->kick_time)
@@ -795,6 +797,39 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
 	usteer_ubus_trigger_client_scan(si);
 }
 
+/* Whether a station turned down, or left unanswered, roam_reject_limit BSS
+ * transition requests of the roaming state machine in a row within its
+ * connection. Each request counts once its answer is in or its validity is
+ * over; one it accepts starts the count anew. steer_reject_timeout only
+ * spaces the requests out: one station on 5 GHz at -80 dBm, heard at -70 on
+ * 2.4 GHz, turned down 31 requests for the 2.4 GHz within nine hours and
+ * stayed. */
+static bool
+usteer_roam_rejected_enough(struct sta_info *si)
+{
+	bool answered;
+
+	if (!config.roam_reject_limit)
+		return false;
+
+	if (si->roam_request_time && si->roam_request_time >= si->connected_since &&
+	    !si->roam_request_counted) {
+		answered = si->bss_transition_response.timestamp >= si->roam_request_time;
+		if (!answered && current_time < si->roam_transition_request_validity_end)
+			return si->roam_rejects >= config.roam_reject_limit;
+
+		si->roam_request_counted = true;
+		if (answered && !si->bss_transition_response.status_code) {
+			si->roam_rejects = 0;
+		} else if (++si->roam_rejects == config.roam_reject_limit) {
+			MSG(VERBOSE, "station " MAC_ADDR_FMT " turned down %u requests in a row, no more until it connects anew\n",
+			    MAC_ADDR_DATA(si->sta->addr), si->roam_rejects);
+		}
+	}
+
+	return si->roam_rejects >= config.roam_reject_limit;
+}
+
 static void
 usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 {
@@ -821,6 +856,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 		if (!usteer_local_node_roam_sm_active(si, min_signal)) {
 			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
 			usteer_local_node_band_return(ln, si);
+			continue;
+		}
+
+		if (usteer_roam_rejected_enough(si)) {
+			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
 			continue;
 		}
 

@@ -200,6 +200,7 @@ void usteer_sta_disconnected(struct sta_info *si)
 	si->kick_time = 0;
 	si->connected_since = 0;
 	si->band_return_misses = 0;
+	si->roam_rejects = 0;
 	usteer_sta_info_update_timeout(si, config.local_sta_timeout);
 }
 

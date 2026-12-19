@@ -212,6 +212,8 @@ struct usteer_config {
 	int32_t band_return_snr;
 	uint32_t band_return_interval;
 
+	uint32_t roam_reject_limit;
+
 	uint32_t roam_kick_delay;
 
 	uint32_t band_steering_interval;
@@ -300,6 +302,10 @@ struct sta_info {
 	uint64_t band_return_time;
 	bool band_return_counted;
 	uint8_t band_return_misses;
+
+	uint64_t roam_request_time;
+	bool roam_request_counted;
+	uint8_t roam_rejects;
 
 	struct {
 		uint8_t status_code;

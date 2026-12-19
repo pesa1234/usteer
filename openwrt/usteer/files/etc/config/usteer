@@ -130,6 +130,12 @@ config usteer
 	# band_return_snr, and so between two such transition requests
 	#option band_return_interval 60000
 
+	# A client that turns down, or leaves unanswered, this many BSS transition
+	# requests of the roaming state machine in a row gets no more of them, nor
+	# its beacon requests, until it connects anew; requests for a fall and for
+	# 5 GHz go on (0 disables)
+	#option roam_reject_limit 0
+
 	# Timeout (ms) for client roam requests. usteer will kick the client after this times out.
 	#option roam_kick_delay 10000
 

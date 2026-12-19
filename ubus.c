@@ -180,6 +180,7 @@ struct cfg_item {
 	_cfg(U32, roam_drop_interval), \
 	_cfg(I32, band_return_snr), \
 	_cfg(U32, band_return_interval), \
+	_cfg(U32, roam_reject_limit), \
 	_cfg(U32, roam_kick_delay), \
 	_cfg(U32, signal_diff_threshold), \
 	_cfg(U32, initial_connect_delay), \
