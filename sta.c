@@ -195,6 +195,8 @@ bool usteer_sta_info_moved(struct sta_info *si)
 void usteer_sta_disconnected(struct sta_info *si)
 {
 	si->connected = STA_NOT_CONNECTED;
+	memset(si->signal_history, 0, sizeof(si->signal_history));
+	si->signal_history_pos = 0;
 	si->kick_time = 0;
 	si->connected_since = 0;
 	usteer_sta_info_update_timeout(si, config.local_sta_timeout);
@@ -209,6 +211,14 @@ usteer_sta_info_update(struct sta_info *si, int signal, bool avg)
 
 	if (signal != NO_SIGNAL) {
 		si->signal = signal;
+		/* The averaged signal of an associated station. Its node marks
+		 * it connected only after this update. */
+		if (avg) {
+			si->signal_history[si->signal_history_pos].time = current_time;
+			si->signal_history[si->signal_history_pos].signal = signal;
+			si->signal_history_pos = (si->signal_history_pos + 1) %
+						 ARRAY_SIZE(si->signal_history);
+		}
 		usteer_band_steering_sta_update(si);
 	}
 

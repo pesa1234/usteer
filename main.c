@@ -115,6 +115,8 @@ void usteer_init_defaults(void)
 	config.roam_scan_timeout = 0;
 	config.roam_scan_interval = 10 * 1000;
 	config.roam_trigger_interval = 60 * 1000;
+	config.roam_drop_threshold = 0;
+	config.roam_drop_interval = 5 * 1000;
 
 	config.min_snr_kick_delay = 5 * 1000;
 

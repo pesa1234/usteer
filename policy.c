@@ -543,7 +543,21 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
 	return false;
 }
 
-bool usteer_policy_can_perform_roam(struct sta_info *si)
+/* Whether the last answer of the station was to a request for its fall: it
+ * came within the validity of that request, 10 seconds */
+static bool
+usteer_roam_fall_answered(struct sta_info *si)
+{
+	uint64_t answer = si->bss_transition_response.timestamp;
+
+	return si->roam_drop_time && answer >= si->roam_drop_time &&
+	       answer - si->roam_drop_time < 10000;
+}
+
+/* Whether a station may be asked to roam now; fall for the request for a
+ * fall */
+static bool
+usteer_policy_can_roam(struct sta_info *si, uint32_t min_connected, bool fall)
 {
 	/* Only trigger for connected STAs */
 	if (si->connected != STA_CONNECTED)
@@ -565,8 +579,13 @@ bool usteer_policy_can_perform_roam(struct sta_info *si)
 	if (current_time < si->roam_transition_request_validity_end)
 		return false;
 
-	/* Skip on rejected transition */
-	if (si->bss_transition_response.status_code && current_time - si->bss_transition_response.timestamp < config.steer_reject_timeout)
+	/* Skip on rejected transition. A request for a fall waits only after
+	 * another one of its kind was turned down: a station that had turned
+	 * down another request was not asked when its signal fell from -63 to
+	 * -86 dBm 40 seconds later, and associated anew. */
+	if (si->bss_transition_response.status_code &&
+	    current_time - si->bss_transition_response.timestamp < config.steer_reject_timeout &&
+	    (!fall || usteer_roam_fall_answered(si)))
 		return false;
 
 	/* Skip if transition accepted */
@@ -577,11 +596,16 @@ bool usteer_policy_can_perform_roam(struct sta_info *si)
 	if (current_time - si->roam_kick < config.roam_trigger_interval)
 		return false;
 
-	/* Skip if connection is established shorter than the trigger-interval */
-	if (current_time - si->connected_since < config.roam_trigger_interval)
+	/* Skip if connection is established shorter than min_connected */
+	if (current_time - si->connected_since < min_connected)
 		return false;
 
 	return true;
+}
+
+bool usteer_policy_can_perform_roam(struct sta_info *si)
+{
+	return usteer_policy_can_roam(si, config.roam_trigger_interval, false);
 }
 
 static bool
@@ -597,11 +621,74 @@ usteer_local_node_roam_sm_active(struct sta_info *si, int min_signal)
 	return true;
 }
 
+/* The strongest signal of a connected station within the last interval */
+static int
+usteer_sta_info_signal_peak(struct sta_info *si, uint32_t interval)
+{
+	int peak = NO_SIGNAL;
+	unsigned int i;
+
+	for (i = 0; i < ARRAY_SIZE(si->signal_history); i++) {
+		if (!si->signal_history[i].time ||
+		    current_time - si->signal_history[i].time > interval)
+			continue;
+
+		if (peak == NO_SIGNAL || si->signal_history[i].signal > peak)
+			peak = si->signal_history[i].signal;
+	}
+
+	return peak;
+}
+
+/* A station whose signal falls fast below roam_trigger_snr is moving away
+ * from its node, and may lose the link before the scans are over. */
+static bool
+usteer_roam_signal_dropped(struct sta_info *si, int *peak)
+{
+	if (!config.roam_drop_threshold || !config.roam_trigger_snr ||
+	    !si->bss_transition)
+		return false;
+
+	/* One request per fall */
+	if (current_time - si->roam_drop_time < config.roam_drop_interval)
+		return false;
+
+	if (si->signal >= usteer_snr_to_signal(si->node, config.roam_trigger_snr))
+		return false;
+
+	*peak = usteer_sta_info_signal_peak(si, config.roam_drop_interval);
+	if (*peak == NO_SIGNAL ||
+	    *peak - si->signal < (int) config.roam_drop_threshold)
+		return false;
+
+	/* A station that just arrived may be passing through: wait one
+	 * roam_drop_interval, not roam_trigger_interval */
+	return usteer_policy_can_roam(si, config.roam_drop_interval, true);
+}
+
+/* Name at once, without disassociation imminent, every node, and let the
+ * station choose from its own scan while it still hears them */
+static void
+usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
+			    int peak)
+{
+	uint32_t validity_period;
+
+	MSG(VERBOSE, "station " MAC_ADDR_FMT " signal fell from %d to %d dBm within %u ms\n",
+	    MAC_ADDR_DATA(si->sta->addr), peak, si->signal, config.roam_drop_interval);
+
+	si->roam_drop_time = current_time;
+	si->roam_transition_request_validity_end = current_time + 10000;
+	validity_period = 10000 / usteer_local_node_get_beacon_interval(ln);
+	usteer_ubus_bss_transition_request(si, 1, false, 0, true, validity_period, NULL);
+}
+
 static void
 usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 {
 	struct sta_info *si;
 	int min_signal;
+	int peak;
 
 	if (config.roam_scan_snr)
 		min_signal = config.roam_scan_snr;
@@ -614,6 +701,11 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 	min_signal = usteer_snr_to_signal(&ln->node, min_signal);
 
 	list_for_each_entry(si, &ln->node.sta_info, node_list) {
+		if (usteer_roam_signal_dropped(si, &peak)) {
+			usteer_roam_name_every_node(ln, si, peak);
+			continue;
+		}
+
 		if (!usteer_local_node_roam_sm_active(si, min_signal)) {
 			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
 			continue;

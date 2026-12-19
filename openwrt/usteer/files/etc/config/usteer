@@ -111,6 +111,16 @@ config usteer
 	# Minimum time (ms) between client roaming trigger attempts
 	#option roam_trigger_interval 60000
 
+	# When the signal of a client falls below roam_trigger_snr by at least this
+	# many dB within roam_drop_interval, send it at once a BSS transition request
+	# naming every node, without disassociation imminent (0 disables)
+	#option roam_drop_threshold 0
+
+	# Time (ms) over which roam_drop_threshold is measured, at most the last 16
+	# signal updates (local_sta_update); also the time a client must have been
+	# connected, and the time between two such requests
+	#option roam_drop_interval 5000
+
 	# Timeout (ms) for client roam requests. usteer will kick the client after this times out.
 	#option roam_kick_delay 10000
 

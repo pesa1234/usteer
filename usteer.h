@@ -31,6 +31,9 @@
 
 #define NO_SIGNAL 0xff
 
+/* Signal updates of a connected station kept for roam_drop_interval */
+#define USTEER_SIGNAL_HISTORY 16
+
 #define __STR(x)		#x
 #define _STR(x)			__STR(x)
 
@@ -199,6 +202,9 @@ struct usteer_config {
 	int32_t roam_trigger_snr;
 	uint32_t roam_trigger_interval;
 
+	uint32_t roam_drop_threshold;
+	uint32_t roam_drop_interval;
+
 	uint32_t roam_kick_delay;
 
 	uint32_t band_steering_interval;
@@ -262,6 +268,12 @@ struct sta_info {
 
 	int signal;
 
+	struct {
+		uint64_t time;
+		int signal;
+	} signal_history[USTEER_SIGNAL_HISTORY];
+	uint8_t signal_history_pos;
+
 	uint8_t rrm;
 	bool bss_transition;
 	bool mbo;
@@ -274,6 +286,7 @@ struct sta_info {
 	uint64_t roam_kick;
 	uint64_t roam_scan_start;
 	uint64_t roam_scan_timeout_start;
+	uint64_t roam_drop_time;
 
 	struct {
 		uint8_t status_code;
