@@ -121,6 +121,15 @@ config usteer
 	# connected, and the time between two such requests
 	#option roam_drop_interval 5000
 
+	# A client on 2.4 GHz whose beacon report shows a 5 GHz node of its SSID at
+	# this SNR or signal or more gets a BSS transition request naming that node
+	# (0 disables)
+	#option band_return_snr 0
+
+	# Time (ms) between two beacon requests to a client on 2.4 GHz for
+	# band_return_snr, and so between two such transition requests
+	#option band_return_interval 60000
+
 	# Timeout (ms) for client roam requests. usteer will kick the client after this times out.
 	#option roam_kick_delay 10000
 

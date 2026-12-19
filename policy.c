@@ -684,6 +684,117 @@ usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
 	usteer_ubus_bss_transition_request_fall(si, 1, true, validity_period);
 }
 
+/* RCPI from which a Beacon report reads differently the standard way and
+ * as 255 + dBm: the standard reading of 145 is -37.5 dBm, the other -110 */
+#define USTEER_RCPI_AMBIGUOUS 145
+
+/* A station on 2.4 GHz is asked for a Beacon report every
+ * band_return_interval. If it measures a 5 GHz node of its SSID at
+ * band_return_snr or more, it gets a request naming that node, the
+ * strongest one if several, once per report. A request for a fall may have
+ * sent it to the 2.4 GHz of its own host, and nothing else brings it back to
+ * 5 GHz while its signal stays above roam_scan_snr: one stayed four minutes
+ * at -66 to -75 dBm with the 5 GHz of the other host at -49 dBm.
+ * A station that leaves USTEER_BAND_RETURN_MAX_MISSES of these requests in
+ * a row unanswered gets neither them nor the Beacon requests any more until
+ * it connects anew: one answered every Beacon request and never a BSS
+ * transition request, and got both every minute. */
+static void
+usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
+{
+	struct usteer_measurement_report *cur = NULL, *mr;
+	struct usteer_node *node, *best = NULL;
+	int signal, best_signal = 0;
+	uint32_t validity_period;
+	bool offset = false, scanned;
+
+	if (!config.band_return_snr || !config.band_return_interval)
+		return;
+
+	if (si->node->freq > 4000 || !si->bss_transition ||
+	    !usteer_sta_supports_beacon_measurement_mode(si, BEACON_MEASUREMENT_ACTIVE))
+		return;
+
+	if (!usteer_policy_can_roam(si, config.roam_drop_interval, false))
+		return;
+
+	/* The last request of this connection, once its validity is over:
+	 * answered or not */
+	if (si->band_return_time && si->band_return_time >= si->connected_since &&
+	    !si->band_return_counted) {
+		si->band_return_counted = true;
+		if (si->bss_transition_response.timestamp >= si->band_return_time) {
+			si->band_return_misses = 0;
+		} else if (++si->band_return_misses >= USTEER_BAND_RETURN_MAX_MISSES) {
+			MSG(VERBOSE, "station " MAC_ADDR_FMT " left %u requests for 5 GHz unanswered, no more until it connects anew\n",
+			    MAC_ADDR_DATA(si->sta->addr), si->band_return_misses);
+		}
+	}
+
+	if (si->band_return_misses >= USTEER_BAND_RETURN_MAX_MISSES)
+		return;
+
+	/* What it measured in an earlier connection does not count */
+	scanned = si->band_return_scan && si->band_return_scan >= si->connected_since;
+
+	if (scanned && si->band_return_time < si->band_return_scan) {
+		/* Its measurement of its own node in the same report tells how
+		 * it reads RCPI; a Link Measurement Report may have replaced it,
+		 * then only an RCPI with one reading counts */
+		cur = usteer_roam_measurement(si, si->node, si->band_return_scan);
+		if (cur)
+			offset = usteer_roam_rcpi_offset(si, cur);
+
+		list_for_each_entry(mr, &si->sta->measurements, sta_list) {
+			node = mr->node;
+			if (node == si->node || node->freq < 4000)
+				continue;
+
+			if (!usteer_roam_measurement_valid(mr, si->band_return_scan))
+				continue;
+
+			if (!cur && mr->rcpi >= USTEER_RCPI_AMBIGUOUS)
+				continue;
+
+			if (strcmp(node->ssid, si->node->ssid) != 0)
+				continue;
+
+			if (!usteer_policy_node_below_max_assoc(node))
+				continue;
+
+			signal = usteer_roam_rcpi_signal(mr, offset);
+			if (signal < usteer_snr_to_signal(node, config.band_return_snr))
+				continue;
+
+			if (best && signal <= best_signal)
+				continue;
+
+			best = node;
+			best_signal = signal;
+		}
+	}
+
+	if (best) {
+		MSG(VERBOSE, "station " MAC_ADDR_FMT " on 2.4 GHz at %d dBm measures %s at %d dBm\n",
+		    MAC_ADDR_DATA(si->sta->addr), si->signal, usteer_node_name(best),
+		    best_signal);
+		si->band_return_time = current_time;
+		si->band_return_counted = false;
+		validity_period = 10000 / usteer_local_node_get_beacon_interval(ln);
+		usteer_ubus_bss_transition_request(si, 1, false, 0, true,
+						   validity_period, best);
+		si->roam_transition_request_validity_end = current_time + 10000;
+		return;
+	}
+
+	if (scanned &&
+	    current_time - si->band_return_scan < config.band_return_interval)
+		return;
+
+	si->band_return_scan = current_time;
+	usteer_ubus_trigger_client_scan(si);
+}
+
 static void
 usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 {
@@ -709,6 +820,7 @@ usteer_local_node_roam_check(struct usteer_local_node *ln, struct uevent *ev)
 
 		if (!usteer_local_node_roam_sm_active(si, min_signal)) {
 			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, ev);
+			usteer_local_node_band_return(ln, si);
 			continue;
 		}
 

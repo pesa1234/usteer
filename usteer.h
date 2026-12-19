@@ -34,6 +34,10 @@
 /* Signal updates of a connected station kept for roam_drop_interval */
 #define USTEER_SIGNAL_HISTORY 16
 
+/* Requests for 5 GHz a station leaves unanswered in a row before it gets
+ * no more within its connection */
+#define USTEER_BAND_RETURN_MAX_MISSES 3
+
 #define __STR(x)		#x
 #define _STR(x)			__STR(x)
 
@@ -205,6 +209,9 @@ struct usteer_config {
 	uint32_t roam_drop_threshold;
 	uint32_t roam_drop_interval;
 
+	int32_t band_return_snr;
+	uint32_t band_return_interval;
+
 	uint32_t roam_kick_delay;
 
 	uint32_t band_steering_interval;
@@ -288,6 +295,11 @@ struct sta_info {
 	uint64_t roam_scan_start;
 	uint64_t roam_scan_timeout_start;
 	uint64_t roam_drop_time;
+
+	uint64_t band_return_scan;
+	uint64_t band_return_time;
+	bool band_return_counted;
+	uint8_t band_return_misses;
 
 	struct {
 		uint8_t status_code;

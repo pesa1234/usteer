@@ -117,6 +117,8 @@ void usteer_init_defaults(void)
 	config.roam_trigger_interval = 60 * 1000;
 	config.roam_drop_threshold = 0;
 	config.roam_drop_interval = 5 * 1000;
+	config.band_return_snr = 0;
+	config.band_return_interval = 60 * 1000;
 
 	config.min_snr_kick_delay = 5 * 1000;
 
