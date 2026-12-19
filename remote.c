@@ -194,6 +194,8 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
 
 			if (current_time - local_si->last_connected < config.roam_process_timeout) {
 				node->node.roam_events.target++;
+				/* The local node is where it roamed from */
+				local_node->roam_events.source++;
 				break;
 			}
 		}

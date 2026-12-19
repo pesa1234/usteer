@@ -383,7 +383,9 @@ usteer_local_node_assoc_update(struct sta_info *si, struct blob_attr *data)
 	};
 	struct blob_attr *tb[__MSG_MAX];
 	struct usteer_remote_node *rn;
-	struct sta_info *remote_si;
+	struct usteer_node *node;
+	struct sta_info *remote_si, *local_si;
+	bool roamed = false;
 
 	blobmsg_parse(policy, __MSG_MAX, tb, blobmsg_data(data), blobmsg_data_len(data));
 	if (tb[MSG_ASSOC] && blobmsg_get_u8(tb[MSG_ASSOC])) {
@@ -396,12 +398,32 @@ usteer_local_node_assoc_update(struct sta_info *si, struct blob_attr *data)
 
 				if (current_time - remote_si->last_connected < config.roam_process_timeout) {
 					rn->node.roam_events.source++;
+					roamed = true;
 					/* Don't abort looking for roam sources here.
 					 * The client might have roamed via another node
 					 * within the roam-timeout.
 					 */
 				}
 			}
+
+			/* From another node of this host, as when it changes band */
+			for_each_local_node(node) {
+				if (node == si->node)
+					continue;
+
+				local_si = usteer_sta_info_get(si->sta, node, NULL);
+				if (!local_si)
+					continue;
+
+				if (current_time - local_si->last_connected < config.roam_process_timeout) {
+					node->roam_events.source++;
+					roamed = true;
+				}
+			}
+
+			/* This node is where it roamed to */
+			if (roamed)
+				si->node->roam_events.target++;
 		}
 		si->connected = STA_CONNECTED;
 	}
