@@ -58,7 +58,7 @@ static int remote_host_cmp(const void *k1, const void *k2, void *ptr)
 	unsigned long v1 = (unsigned long) k1;
 	unsigned long v2 = (unsigned long) k2;
 
-	return v2 - v1;
+	return (v2 > v1) - (v2 < v1);
 }
 
 static VLIST_TREE(interfaces, avl_strcmp, interfaces_update_cb, true, true);
