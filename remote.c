@@ -43,10 +43,16 @@ static struct uloop_timeout reload_timer;
 
 static struct blob_buf buf;
 static uint32_t msg_seq;
+static uint32_t update_count;
 
 /* What IP and UDP add to a message */
 #define APMSG_V4_OVERHEAD	(20 + 8)
 #define APMSG_V6_OVERHEAD	(40 + 8)
+
+/* For how many updates a station goes out that was just heard or has just
+ * left, and every how many updates any other that is not connected does */
+#define APMSG_STA_REPEAT	3
+#define APMSG_STA_TURN		10
 
 struct interface {
 	struct vlist_node node;
@@ -763,6 +769,29 @@ usteer_send_sta_update(struct sta_info *si)
 	usteer_update_send(c);
 }
 
+/*
+ * Whether a station goes in this update. A connected one always does. What
+ * the other hosts have of one that is not connected holds until the node
+ * hears the station again: they keep its entry, with the time it was heard
+ * and the time it runs out. So it goes out with the updates that follow the
+ * node hearing it, or losing it, and after that only takes its turn, for
+ * the hosts that missed those or have just started.
+ */
+static bool
+usteer_sta_info_update_due(struct sta_info *si)
+{
+	uint64_t recent = (uint64_t) APMSG_STA_REPEAT * config.remote_update_interval;
+
+	if (si->connected != STA_NOT_CONNECTED)
+		return true;
+
+	if (current_time - si->seen < recent ||
+	    current_time - si->last_connected < recent)
+		return true;
+
+	return !((si->sta->addr[5] + update_count) % APMSG_STA_TURN);
+}
+
 /* The length of the message as it stands, were it closed now */
 static unsigned int
 usteer_update_len(void)
@@ -817,6 +846,7 @@ usteer_send_update(void)
 	int n_nodes = 0;
 	void *c, *n, *s;
 
+	update_count++;
 	c = usteer_update_init();
 	for_each_local_node(node) {
 		sta = list_first_entry(&node->sta_info, struct sta_info, node_list);
@@ -826,8 +856,12 @@ usteer_send_update(void)
 			int n_sta = 0;
 
 			usteer_send_node_start(node, &n, &s);
-			while (&sta->node_list != &node->sta_info) {
+			for (; &sta->node_list != &node->sta_info;
+			     sta = list_entry(sta->node_list.next, struct sta_info, node_list)) {
 				unsigned int sta_len = blob_raw_len(buf.head);
+
+				if (!usteer_sta_info_update_due(sta))
+					continue;
 
 				usteer_send_sta_info(sta);
 
@@ -838,7 +872,6 @@ usteer_send_update(void)
 					break;
 				}
 
-				sta = list_entry(sta->node_list.next, struct sta_info, node_list);
 				n_sta++;
 			}
 			usteer_send_node_end(n, s);
