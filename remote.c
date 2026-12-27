@@ -21,6 +21,7 @@
 
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <net/if.h>
 #include <arpa/inet.h>
@@ -42,6 +43,10 @@ static struct uloop_timeout reload_timer;
 
 static struct blob_buf buf;
 static uint32_t msg_seq;
+
+/* What IP and UDP add to a message */
+#define APMSG_V4_OVERHEAD	(20 + 8)
+#define APMSG_V6_OVERHEAD	(40 + 8)
 
 struct interface {
 	struct vlist_node node;
@@ -670,11 +675,12 @@ static void usteer_send_sta_info(struct sta_info *sta)
 	blob_nest_end(&buf, c);
 }
 
-static void usteer_send_node(struct usteer_node *node, struct sta_info *sta)
+/* Open a node in the message, up to its stations */
+static void usteer_send_node_start(struct usteer_node *node, void **c, void **s)
 {
-	void *c, *s, *r;
+	void *r;
 
-	c = blob_nest_start(&buf, 0);
+	*c = blob_nest_start(&buf, 0);
 
 	blob_put_string(&buf, APMSG_NODE_NAME, usteer_node_name(node));
 	blob_put_string(&buf, APMSG_NODE_SSID, node->ssid);
@@ -699,17 +705,12 @@ static void usteer_send_node(struct usteer_node *node, struct sta_info *sta)
 			 blob_data(node->node_info),
 			 blob_len(node->node_info));
 
-	s = blob_nest_start(&buf, APMSG_NODE_STATIONS);
+	*s = blob_nest_start(&buf, APMSG_NODE_STATIONS);
+}
 
-	if (sta) {
-		usteer_send_sta_info(sta);
-	} else {
-		list_for_each_entry(sta, &node->sta_info, node_list)
-			usteer_send_sta_info(sta);
-	}
-
+static void usteer_send_node_end(void *c, void *s)
+{
 	blob_nest_end(&buf, s);
-
 	blob_nest_end(&buf, c);
 }
 
@@ -754,27 +755,123 @@ void
 usteer_send_sta_update(struct sta_info *si)
 {
 	void *c = usteer_update_init();
-	usteer_send_node(si->node, si);
+	void *n, *s;
+
+	usteer_send_node_start(si->node, &n, &s);
+	usteer_send_sta_info(si);
+	usteer_send_node_end(n, s);
+	usteer_update_send(c);
+}
+
+/* The length of the message as it stands, were it closed now */
+static unsigned int
+usteer_update_len(void)
+{
+	return (char *) blob_next(buf.head) - (char *) buf.buf;
+}
+
+/* The longest message that leaves every interface in one IP packet */
+static unsigned int
+usteer_update_max_len(void)
+{
+	struct interface *iface;
+	struct ifreq ifr;
+	int mtu = 0;
+
+	vlist_for_each_element(&interfaces, iface, node) {
+		memset(&ifr, 0, sizeof(ifr));
+		snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", interface_name(iface));
+		if (ioctl(remote_fd.fd, SIOCGIFMTU, &ifr) < 0)
+			continue;
+
+		if (!mtu || ifr.ifr_mtu < mtu)
+			mtu = ifr.ifr_mtu;
+	}
+
+	if (!mtu)
+		mtu = 1500;
+
+	/* The least a host has to take, and the most an IP packet holds */
+	if (mtu < (config.ipv6 ? 1280 : 576))
+		mtu = config.ipv6 ? 1280 : 576;
+	if (mtu > 0xffff)
+		mtu = 0xffff;
+
+	return mtu - (config.ipv6 ? APMSG_V6_OVERHEAD : APMSG_V4_OVERHEAD);
+}
+
+/*
+ * Send the local nodes with their stations. A message that grows beyond the
+ * MTU leaves as IP fragments, a broadcast every station of the network has to
+ * put together again, and beyond what UDP takes it does not leave at all.
+ * So what does not fit goes in a message of its own. A node that is split
+ * comes again in each of them: the other hosts take what a message says of a
+ * node as it is, and only add its stations to the ones they know.
+ */
+static void
+usteer_send_update(void)
+{
+	unsigned int max_len = usteer_update_max_len();
+	struct usteer_node *node;
+	struct sta_info *sta;
+	int n_nodes = 0;
+	void *c, *n, *s;
+
+	c = usteer_update_init();
+	for_each_local_node(node) {
+		sta = list_first_entry(&node->sta_info, struct sta_info, node_list);
+
+		while (1) {
+			unsigned int node_len = blob_raw_len(buf.head);
+			int n_sta = 0;
+
+			usteer_send_node_start(node, &n, &s);
+			while (&sta->node_list != &node->sta_info) {
+				unsigned int sta_len = blob_raw_len(buf.head);
+
+				usteer_send_sta_info(sta);
+
+				/* No room for it: take it back. A message
+				 * holds one station at least. */
+				if (usteer_update_len() > max_len && (n_nodes || n_sta)) {
+					blob_set_raw_len(buf.head, sta_len);
+					break;
+				}
+
+				sta = list_entry(sta->node_list.next, struct sta_info, node_list);
+				n_sta++;
+			}
+			usteer_send_node_end(n, s);
+
+			if (&sta->node_list == &node->sta_info &&
+			    (usteer_update_len() <= max_len || !n_nodes)) {
+				n_nodes++;
+				break;
+			}
+
+			/* The message is full. Leave the node to the next one
+			 * if none of its stations got in. */
+			if (!n_sta)
+				blob_set_raw_len(buf.head, node_len);
+
+			usteer_update_send(c);
+			c = usteer_update_init();
+			n_nodes = 0;
+		}
+	}
 	usteer_update_send(c);
 }
 
 static void
 usteer_send_update_timer(struct uloop_timeout *t)
 {
-	struct usteer_node *node;
-	void *c;
-
 	usteer_update_time();
 	uloop_timeout_set(t, config.remote_update_interval);
 
 	if (!config.local_mode &&
-	    (!avl_is_empty(&local_nodes) || host_info_blob)) {
-		c = usteer_update_init();
-		for_each_local_node(node)
-			usteer_send_node(node, NULL);
+	    (!avl_is_empty(&local_nodes) || host_info_blob))
+		usteer_send_update();
 
-		usteer_update_send(c);
-	}
 	usteer_check_timeout();
 }
 
