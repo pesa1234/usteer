@@ -25,6 +25,7 @@
 #include <netinet/in.h>
 #include <net/if.h>
 #include <arpa/inet.h>
+#include <ifaddrs.h>
 #include <errno.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -654,6 +655,98 @@ static void interface_send_msg(struct interface *iface, struct blob_attr *data){
 	}
 }
 
+/* Whether an address is one of this host. Its addresses are read again after
+ * a second. */
+static bool
+interface_addr_local(int af, const void *addr)
+{
+	static struct ifaddrs *addrs;
+	static uint64_t addrs_time;
+	struct ifaddrs *cur;
+	const void *local;
+
+	if (!addrs || current_time - addrs_time >= 1000) {
+		if (addrs)
+			freeifaddrs(addrs);
+
+		if (getifaddrs(&addrs))
+			addrs = NULL;
+
+		addrs_time = current_time;
+	}
+
+	for (cur = addrs; cur; cur = cur->ifa_next) {
+		if (!cur->ifa_addr || cur->ifa_addr->sa_family != af)
+			continue;
+
+		if (af == AF_INET)
+			local = &((struct sockaddr_in *) cur->ifa_addr)->sin_addr;
+		else
+			local = &((struct sockaddr_in6 *) cur->ifa_addr)->sin6_addr;
+
+		if (!memcmp(local, addr, af == AF_INET ? sizeof(struct in_addr) :
+						     sizeof(struct in6_addr)))
+			return true;
+	}
+
+	return false;
+}
+
+static void
+interface_send_msg_to(struct blob_attr *data, const struct sockaddr *addr, socklen_t len)
+{
+	if (sendto(remote_fd.fd, data, blob_pad_len(data), 0, addr, len) < 0)
+		MSG(DEBUG, "Failed to send message to a host of host_list: %s\n",
+		    strerror(errno));
+}
+
+/*
+ * With a host_list the messages are for those hosts alone, so send them to
+ * their addresses. As a broadcast they also go to every station of the
+ * network, which has no use for them. The list may name this host as well:
+ * all the hosts can then have the same one.
+ */
+static void interface_send_msg_hosts(struct blob_attr *data)
+{
+	struct sockaddr_in6 a6 = {
+		.sin6_family = AF_INET6,
+		.sin6_port = htons(APMGR_PORT),
+	};
+	struct sockaddr_in a4 = {
+		.sin_family = AF_INET,
+		.sin_port = htons(APMGR_PORT),
+	};
+	int af = config.ipv6 ? AF_INET6 : AF_INET;
+	void *addr = config.ipv6 ? (void *) &a6.sin6_addr : (void *) &a4.sin_addr;
+	struct interface *iface;
+	struct blob_attr *cur;
+	int rem;
+
+	blobmsg_for_each_attr(cur, config.host_list, rem) {
+		if (blobmsg_type(cur) != BLOBMSG_TYPE_STRING ||
+		    inet_pton(af, blobmsg_get_string(cur), addr) != 1 ||
+		    interface_addr_local(af, addr))
+			continue;
+
+		if (!config.ipv6) {
+			interface_send_msg_to(data, (struct sockaddr *) &a4, sizeof(a4));
+			continue;
+		}
+
+		if (!IN6_IS_ADDR_LINKLOCAL(&a6.sin6_addr)) {
+			a6.sin6_scope_id = 0;
+			interface_send_msg_to(data, (struct sockaddr *) &a6, sizeof(a6));
+			continue;
+		}
+
+		/* A link-local address is of one interface: try them all */
+		vlist_for_each_element(&interfaces, iface, node) {
+			a6.sin6_scope_id = iface->ifindex;
+			interface_send_msg_to(data, (struct sockaddr *) &a6, sizeof(a6));
+		}
+	}
+}
+
 static void usteer_send_sta_info(struct sta_info *sta)
 {
 	int seen = current_time - sta->seen;
@@ -752,6 +845,11 @@ usteer_update_send(void *c)
 	struct interface *iface;
 
 	blob_nest_end(&buf, c);
+
+	if (config.host_list) {
+		interface_send_msg_hosts(buf.head);
+		return;
+	}
 
 	vlist_for_each_element(&interfaces, iface, node)
 		interface_send_msg(iface, buf.head);
