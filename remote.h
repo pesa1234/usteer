@@ -86,6 +86,9 @@ enum {
 	__APMSG_STA_MAX
 };
 
+/* APMSG_STA_LAST_CONNECTED of a station that never was connected */
+#define APMSG_STA_NEVER_CONNECTED	INT32_MAX
+
 struct apmsg_sta {
 	uint8_t addr[6];
 

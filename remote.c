@@ -196,7 +196,8 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
 	si->connected = msg.connected;
 	si->signal = msg.signal;
 	si->seen = current_time - msg.seen;
-	si->last_connected = current_time - msg.last_connected;
+	si->last_connected = msg.last_connected == APMSG_STA_NEVER_CONNECTED ?
+			     0 : current_time - msg.last_connected;
 
 	/* When the station connected there, on the clock of this host: 0 if
 	 * the other host does not tell, the lowest time for a connection
@@ -747,10 +748,28 @@ static void interface_send_msg_hosts(struct blob_attr *data)
 	}
 }
 
+/* How long ago the station was last connected, for the other hosts. One
+ * that never was has no time to count from: the time since 0 on the clock
+ * of this host says nothing to them. */
+static int usteer_sta_info_last_connected(struct sta_info *si)
+{
+	uint64_t ago;
+
+	if (si->connected)
+		return 0;
+
+	if (!si->last_connected)
+		return APMSG_STA_NEVER_CONNECTED;
+
+	ago = current_time - si->last_connected;
+
+	return ago < APMSG_STA_NEVER_CONNECTED ? ago : APMSG_STA_NEVER_CONNECTED - 1;
+}
+
 static void usteer_send_sta_info(struct sta_info *sta)
 {
 	int seen = current_time - sta->seen;
-	int last_connected = !!sta->connected ? 0 : current_time - sta->last_connected;
+	int last_connected = usteer_sta_info_last_connected(sta);
 	void *c;
 
 	c = blob_nest_start(&buf, 0);
