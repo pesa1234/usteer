@@ -218,11 +218,19 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
 	     abs(si->signal - si->dbg.remote_signal) >= 3 ||
 	     (si->connected != STA_CONNECTED &&
 	      si->seen > si->dbg.remote_seen + 1000))) {
-		STA_LOG(si, "remote %s, signal %d dBm, seen %d ms ago, last connected %d ms ago, connected for %d ms",
+		char last[40];
+
+		if (msg.last_connected == APMSG_STA_NEVER_CONNECTED)
+			snprintf(last, sizeof(last), "never connected");
+		else
+			snprintf(last, sizeof(last), "last connected %d ms ago",
+				 msg.last_connected);
+
+		STA_LOG(si, "remote %s, signal %d dBm, seen %d ms ago, %s, connected for %d ms",
 			si->connected == STA_CONNECTED ? "connected" :
 			si->connected == STA_DISCONNECTED ? "disconnected" :
 			"not connected", si->signal, msg.seen,
-			msg.last_connected, msg.connected_time);
+			last, msg.connected_time);
 		si->dbg.remote_signal = si->signal;
 		si->dbg.remote_seen = si->seen;
 	}
