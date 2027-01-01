@@ -82,6 +82,12 @@ void debug_msg_cont(int level, const char *format, ...)
 
 void usteer_init_defaults(void)
 {
+	/* The lists of the configuration before: set_config starts over */
+	free(config.ssid_list);
+	free(config.host_list);
+	free(config.aggressiveness_mac_list);
+	free(config.log_mac_list);
+
 	memset(&config, 0, sizeof(config));
 
 	config.sta_block_timeout = 30 * 1000;
