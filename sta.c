@@ -92,9 +92,10 @@ usteer_sta_update_aggressiveness(struct sta *sta)
 	sprintf(sta_mac, MAC_ADDR_FMT, MAC_ADDR_DATA(sta->addr));
 	sta->aggressiveness = config.aggressiveness;
 	blobmsg_for_each_attr(cur, config.aggressiveness_mac_list, rem) {
-		strcpy(config_entry, blobmsg_get_string(cur));
-		if (strlen(config_entry) != 19)
+		if (blobmsg_type(cur) != BLOBMSG_TYPE_STRING ||
+		    strlen(blobmsg_get_string(cur)) != 19)
 			continue;
+		strcpy(config_entry, blobmsg_get_string(cur));
 		strncpy(config_mac, config_entry, 18);
 		config_mac[17] = '\0';
 		if (strcmp(config_mac, sta_mac) != 0)
