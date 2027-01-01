@@ -999,9 +999,12 @@ usteer_send_hello(void)
 void
 usteer_send_sta_update(struct sta_info *si)
 {
-	void *c = usteer_update_init();
-	void *n, *s;
+	void *c, *n, *s;
 
+	if (config.local_mode)
+		return;
+
+	c = usteer_update_init();
 	usteer_send_node_start(si->node, &n, &s);
 	usteer_send_sta_info(si);
 	usteer_send_node_end(n, s);
