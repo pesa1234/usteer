@@ -725,6 +725,11 @@ usteer_roam_name_every_node(struct usteer_local_node *ln, struct sta_info *si,
  * sent it to the 2.4 GHz of its own host, and nothing else brings it back to
  * 5 GHz while its signal stays above roam_scan_snr: one stayed four minutes
  * at -66 to -75 dBm with the 5 GHz of the other host at -49 dBm.
+ * A station hears a node stronger than the node hears it, and the roaming
+ * state machine of the 5 GHz node goes by what that node hears. So what the
+ * station measures of a 5 GHz node counts less that difference, as its own
+ * node shows it: a station called to a 5 GHz node that hears it below
+ * roam_scan_snr is sent back from there, and called again from here.
  * A station that leaves USTEER_BAND_RETURN_MAX_MISSES of these requests in
  * a row unanswered gets neither them nor the Beacon requests any more until
  * it connects anew: one answered every Beacon request and never a BSS
@@ -734,7 +739,7 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
 {
 	struct usteer_measurement_report *cur = NULL, *mr;
 	struct usteer_node *node, *best = NULL;
-	int signal, best_signal = 0;
+	int signal, best_signal = 0, asym = 0;
 	uint32_t validity_period;
 	bool offset = false, scanned;
 
@@ -772,8 +777,14 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
 		 * it reads RCPI; a Link Measurement Report may have replaced it,
 		 * then only an RCPI with one reading counts */
 		cur = usteer_roam_measurement(si, si->node, si->band_return_scan);
-		if (cur)
+		if (cur) {
 			offset = usteer_roam_rcpi_offset(si, cur);
+			/* How much stronger the station hears its node than the
+			 * node hears it */
+			asym = usteer_roam_rcpi_signal(cur, offset) - si->signal;
+			if (asym < 0)
+				asym = 0;
+		}
 
 		list_for_each_entry(mr, &si->sta->measurements, sta_list) {
 			node = mr->node;
@@ -793,7 +804,7 @@ usteer_local_node_band_return(struct usteer_local_node *ln, struct sta_info *si)
 				continue;
 
 			signal = usteer_roam_rcpi_signal(mr, offset);
-			if (signal < usteer_snr_to_signal(node, config.band_return_snr))
+			if (signal - asym < usteer_snr_to_signal(node, config.band_return_snr))
 				continue;
 
 			if (best && signal <= best_signal)

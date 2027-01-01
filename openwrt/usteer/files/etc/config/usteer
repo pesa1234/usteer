@@ -129,7 +129,9 @@ config usteer
 
 	# A client on 2.4 GHz whose beacon report shows a 5 GHz node of its SSID at
 	# this SNR or signal or more gets a BSS transition request naming that node
-	# (0 disables)
+	# (0 disables). What the client measures counts less the difference between
+	# how it measures its own node and how that node hears it: the 5 GHz node
+	# goes by what it hears of the client
 	#option band_return_snr 0
 
 	# Time (ms) between two beacon requests to a client on 2.4 GHz for
