@@ -557,6 +557,8 @@ usteer_roam_trigger_sm(struct usteer_local_node *ln, struct sta_info *si)
 			}
 		} else {
 			usteer_ubus_bss_transition_request(si, 1, false, 0, true, validity_period, candidate);
+			/* One request and no countdown: the next one starts anew */
+			si->roam_transition_start = 0;
 			usteer_roam_set_state(si, ROAM_TRIGGER_IDLE, &ev);
 		}
 		break;
