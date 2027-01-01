@@ -27,6 +27,9 @@ enum {
 	APMSG_SEQ,
 	APMSG_NODES,
 	APMSG_HOST_INFO,
+	/* Only a broadcast gets to the host. Optional: a host that does not
+	 * know it skips it. */
+	APMSG_BROADCAST,
 	__APMSG_MAX
 };
 
@@ -35,6 +38,7 @@ struct apmsg {
 	uint32_t seq;
 	struct blob_attr *nodes;
 	struct blob_attr *host_info;
+	bool broadcast;
 };
 
 enum {

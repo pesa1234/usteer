@@ -45,6 +45,8 @@ static struct uloop_timeout reload_timer;
 static struct blob_buf buf;
 static uint32_t msg_seq;
 static uint32_t update_count;
+/* How many updates to go to the next hello. None before the socket is open. */
+static uint32_t hello_wait = 1;
 
 /* What IP and UDP add to a message */
 #define APMSG_V4_OVERHEAD	(20 + 8)
@@ -54,6 +56,9 @@ static uint32_t update_count;
  * left, and every how many updates any other that is not connected does */
 #define APMSG_STA_REPEAT	3
 #define APMSG_STA_TURN		10
+
+/* Every how many updates a host without a host_list announces itself */
+#define APMSG_HELLO_TURN	10
 
 struct interface {
 	struct vlist_node node;
@@ -257,18 +262,18 @@ interface_add_station(struct usteer_remote_node *node, struct blob_attr *data)
 static void
 remote_node_free(struct usteer_remote_node *node)
 {
-	struct usteer_remote_host *host = node->host;
-
 	list_del(&node->list);
 	list_del(&node->host_list);
 	usteer_sta_node_cleanup(&node->node);
 	usteer_measurement_report_node_cleanup(&node->node);
 	free(node);
+}
 
-	if (!list_empty(&host->nodes))
-		return;
-
+static void
+remote_host_free(struct usteer_remote_host *host)
+{
 	avl_delete(&remote_hosts, &host->avl);
+	free(host->host_info);
 	free(host->addr);
 	free(host);
 }
@@ -387,6 +392,9 @@ interface_recv_msg(struct interface *iface, char *addr_str, void *buf, int len)
 		interface_name(iface), msg.id, local_id, msg.seq, len);
 
 	host = interface_get_host(addr_str, msg.id);
+	host->ifindex = iface->ifindex;
+	host->broadcast = msg.broadcast;
+	host->check = 0;
 	usteer_node_set_blob(&host->host_info, msg.host_info);
 
 	blob_for_each_attr(cur, msg.nodes, rem)
@@ -606,7 +614,8 @@ static void interface_recv_v6(struct uloop_fd *u, unsigned int events){
 	} while (1);
 }
 
-static void interface_send_msg_v4(struct interface *iface, struct blob_attr *data)
+static int
+interface_sendmsg_v4(int ifindex, struct in_addr addr, int flags, struct blob_attr *data)
 {
 	static size_t cmsg_data[( CMSG_SPACE(sizeof(struct in_pktinfo)) / sizeof(size_t)) + 1];
 	static struct sockaddr_in a;
@@ -624,7 +633,7 @@ static void interface_send_msg_v4(struct interface *iface, struct blob_attr *dat
 
 	a.sin_family = AF_INET;
 	a.sin_port = htons(APMGR_PORT);
-	a.sin_addr.s_addr = ~0;
+	a.sin_addr = addr;
 
 	memset(cmsg_data, 0, sizeof(cmsg_data));
 	cmsg = CMSG_FIRSTHDR(&m);
@@ -633,12 +642,19 @@ static void interface_send_msg_v4(struct interface *iface, struct blob_attr *dat
 	cmsg->cmsg_type = IP_PKTINFO;
 
 	pkti = (struct in_pktinfo *) CMSG_DATA(cmsg);
-	pkti->ipi_ifindex = iface->ifindex;
+	pkti->ipi_ifindex = ifindex;
 
 	iov.iov_base = data;
 	iov.iov_len = blob_pad_len(data);
 
-	if (sendmsg(remote_fd.fd, &m, 0) < 0)
+	return sendmsg(remote_fd.fd, &m, flags);
+}
+
+static void interface_send_msg_v4(struct interface *iface, struct blob_attr *data)
+{
+	struct in_addr addr = { .s_addr = htonl(INADDR_BROADCAST) };
+
+	if (interface_sendmsg_v4(iface->ifindex, addr, 0, data) < 0)
 		perror("sendmsg");
 }
 
@@ -662,6 +678,14 @@ static void interface_send_msg(struct interface *iface, struct blob_attr *data){
 	} else {
 		interface_send_msg_v4(iface, data);
 	}
+}
+
+static void interface_send_msg_all(struct blob_attr *data)
+{
+	struct interface *iface;
+
+	vlist_for_each_element(&interfaces, iface, node)
+		interface_send_msg(iface, data);
 }
 
 /* Whether an address is one of this host. Its addresses are read again after
@@ -705,7 +729,7 @@ static void
 interface_send_msg_to(struct blob_attr *data, const struct sockaddr *addr, socklen_t len)
 {
 	if (sendto(remote_fd.fd, data, blob_pad_len(data), 0, addr, len) < 0)
-		MSG(DEBUG, "Failed to send message to a host of host_list: %s\n",
+		MSG(DEBUG, "Failed to send message to a host: %s\n",
 		    strerror(errno));
 }
 
@@ -753,6 +777,67 @@ static void interface_send_msg_hosts(struct blob_attr *data)
 			a6.sin6_scope_id = iface->ifindex;
 			interface_send_msg_to(data, (struct sockaddr *) &a6, sizeof(a6));
 		}
+	}
+}
+
+/* Whether one of the interfaces has no IPv4 address. The messages that leave
+ * there carry an address of another interface, and OpenWrt does not answer
+ * the ARP requests for it that come in on this one (arp_ignore). */
+static bool interface_addr_missing(void)
+{
+	struct interface *iface;
+	struct ifreq ifr;
+
+	vlist_for_each_element(&interfaces, iface, node) {
+		memset(&ifr, 0, sizeof(ifr));
+		snprintf(ifr.ifr_name, sizeof(ifr.ifr_name), "%s", interface_name(iface));
+		if (ioctl(remote_fd.fd, SIOCGIFADDR, &ifr) < 0 && errno == EADDRNOTAVAIL)
+			return true;
+	}
+
+	return false;
+}
+
+/*
+ * Without a host_list the messages go to the hosts this one has heard from,
+ * at the address and on the interface their last message came from. They get
+ * no further than the broadcast they replace did: never through a gateway,
+ * and a host is reached there even if it is of another subnet.
+ */
+static void interface_send_msg_known(struct blob_attr *data)
+{
+	struct sockaddr_in6 a6 = {
+		.sin6_family = AF_INET6,
+		.sin6_port = htons(APMGR_PORT),
+	};
+	struct usteer_remote_host *host;
+	struct in_addr a4;
+
+	/* A broadcast for one host gets to all the others as well */
+	avl_for_each_element(&remote_hosts, host, avl) {
+		if (!host->broadcast)
+			continue;
+
+		interface_send_msg_all(data);
+		return;
+	}
+
+	avl_for_each_element(&remote_hosts, host, avl) {
+		if (config.ipv6) {
+			if (inet_pton(AF_INET6, host->addr, &a6.sin6_addr) != 1)
+				continue;
+
+			a6.sin6_scope_id = host->ifindex;
+			interface_send_msg_to(data, (struct sockaddr *) &a6, sizeof(a6));
+			continue;
+		}
+
+		if (inet_pton(AF_INET, host->addr, &a4) != 1)
+			continue;
+
+		if (interface_sendmsg_v4(host->ifindex, a4, MSG_DONTROUTE, data) < 0)
+			MSG(DEBUG, "Failed to send message to %s: %s\n",
+			    host->addr, strerror(errno));
 	}
 }
 
@@ -844,11 +929,19 @@ static void
 usteer_check_timeout(void)
 {
 	struct usteer_remote_node *node, *tmp;
+	struct usteer_remote_host *host, *htmp;
 	int timeout = config.remote_node_timeout;
 
 	list_for_each_entry_safe(node, tmp, &remote_nodes, list) {
 		if (config.local_mode || node->check++ > timeout)
 			remote_node_free(node);
+	}
+
+	/* A host may have no nodes, and still want to know of the others */
+	avl_for_each_element_safe(&remote_hosts, host, avl, htmp) {
+		if ((config.local_mode || host->check++ > timeout) &&
+		    list_empty(&host->nodes))
+			remote_host_free(host);
 	}
 }
 
@@ -862,6 +955,8 @@ usteer_update_init(void)
 		blob_put(&buf, APMSG_HOST_INFO,
 			 blob_data(host_info_blob),
 			 blob_len(host_info_blob));
+	if (!config.ipv6 && interface_addr_missing())
+		blob_put_int8(&buf, APMSG_BROADCAST, 1);
 
 	return blob_nest_start(&buf, APMSG_NODES);
 }
@@ -869,17 +964,36 @@ usteer_update_init(void)
 static void
 usteer_update_send(void *c)
 {
-	struct interface *iface;
-
 	blob_nest_end(&buf, c);
 
-	if (config.host_list) {
+	if (config.host_list)
 		interface_send_msg_hosts(buf.head);
+	else
+		interface_send_msg_known(buf.head);
+}
+
+/*
+ * Tell the network that this host is there: a message without nodes, the one
+ * thing that goes out as a broadcast. The hosts that get it send their
+ * updates to this one from then on, and that is how it finds them in turn.
+ * After that the updates keep them known to each other. It goes out again
+ * for the hosts that lost sight of this one.
+ */
+static void
+usteer_send_hello(void)
+{
+	void *c;
+
+	if (hello_wait) {
+		hello_wait--;
 		return;
 	}
 
-	vlist_for_each_element(&interfaces, iface, node)
-		interface_send_msg(iface, buf.head);
+	hello_wait = APMSG_HELLO_TURN - 1;
+
+	c = usteer_update_init();
+	blob_nest_end(&buf, c);
+	interface_send_msg_all(buf.head);
 }
 
 void
@@ -956,8 +1070,8 @@ usteer_update_max_len(void)
 
 /*
  * Send the local nodes with their stations. A message that grows beyond the
- * MTU leaves as IP fragments, a broadcast every station of the network has to
- * put together again, and beyond what UDP takes it does not leave at all.
+ * MTU leaves as IP fragments, and beyond what UDP takes it does not leave at
+ * all.
  * So what does not fit goes in a message of its own. A node that is split
  * comes again in each of them: the other hosts take what a message says of a
  * node as it is, and only add its stations to the ones they know.
@@ -1026,9 +1140,16 @@ usteer_send_update_timer(struct uloop_timeout *t)
 	usteer_update_time();
 	uloop_timeout_set(t, config.remote_update_interval);
 
-	if (!config.local_mode &&
-	    (!avl_is_empty(&local_nodes) || host_info_blob))
-		usteer_send_update();
+	if (!config.local_mode) {
+		if (!config.host_list)
+			usteer_send_hello();
+
+		/* A host without nodes has to keep the others aware of it */
+		if (config.host_list ?
+		    !avl_is_empty(&local_nodes) || host_info_blob :
+		    !avl_is_empty(&remote_hosts))
+			usteer_send_update();
+	}
 
 	usteer_check_timeout();
 }
@@ -1127,6 +1248,9 @@ static void usteer_reload_timer(struct uloop_timeout *t) {
 		return;
 
 	uloop_fd_add(&remote_fd, ULOOP_READ);
+
+	/* The interfaces may be others now */
+	hello_wait = 0;
 }
 
 int usteer_interface_init(void)

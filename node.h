@@ -82,6 +82,12 @@ struct usteer_remote_host {
 	struct list_head nodes;
 	struct blob_attr *host_info;
 	char *addr;
+
+	/* The interface the last message of the host came in on */
+	int ifindex;
+	/* Only a broadcast gets to it */
+	bool broadcast;
+	int check;
 };
 
 struct usteer_remote_node {

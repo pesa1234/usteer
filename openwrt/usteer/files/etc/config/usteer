@@ -212,7 +212,9 @@ config usteer
 	#list ssid_list ''
 
 	# List of the IP addresses of the usteer hosts, which may name this one
-	# too. When set, the messages go to those addresses alone, not to the
-	# whole network as a broadcast, and messages from any other address are
-	# dropped: the remote protocol carries no authentication.
+	# too. Not needed: without it the hosts find each other with a small
+	# broadcast, and then send their messages to each other alone. When set,
+	# nothing is broadcast, the messages go to those addresses alone, and
+	# messages from any other address are dropped: the remote protocol
+	# carries no authentication.
 	#list host_list ''
