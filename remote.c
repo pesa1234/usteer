@@ -1255,7 +1255,10 @@ static void usteer_reload_timer(struct uloop_timeout *t) {
 
 int usteer_interface_init(void)
 {
-	if (usteer_init_local_id())
+	/* One id for as long as usteer runs. With a new one the other hosts
+	 * take this host for another one, next to the one they know, until
+	 * that times out. */
+	if (!local_id && usteer_init_local_id())
 		return -1;
 
 	remote_timer.cb = usteer_send_update_timer;
